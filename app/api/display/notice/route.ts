@@ -3,6 +3,8 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getSettings, recordAudit, saveSettings } from "@/lib/db";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -14,12 +16,23 @@ export const dynamic = "force-dynamic";
  * يحتاج أن يفتح شاشة الإعدادات ولا أن يستأذن المدير — وهو لا يغيّر شيئًا في
  * الإعدادات الحرجة: المفتاح واحد ولا يلمس المال ولا الصلاحيات.
  *
- * لذلك هذا المسار لأي طاقم مسجَّل، بعكس تعديل الإعدادات العام (للمدير وحده).
+ * يُتاح التبديل للمدير ذي صلاحية الإعدادات التشغيلية أو الاستقبال ذي صلاحية تحديث الزيارات.
  */
 export async function PATCH(request: Request) {
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "admin") {
+    if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+      return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
+    }
+  } else if (session.role === "reception") {
+    if (!(await hasLiveReceptionPermission(session, "canEditVisits"))) {
+      return receptionPermissionDenied("canEditVisits");
+    }
+  } else {
+    return NextResponse.json({ message: "تحديث رسالة التأخير للإدارة والاستقبال فقط." }, { status: 403 });
   }
   let body: unknown;
   try {

@@ -106,6 +106,9 @@ export async function DELETE(request: Request) {
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "حذف سندات الصرف للمدير وحده." }, { status: 403 });
   }
+  if (!(await hasLiveStaffRolePermission(session, "canCreateExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canCreateExpenses");
+  }
 
   /* الجسم يُقرأ مرة واحدة (قيد الاستهلاك): الرقم من الاستعلام أو من الجسم،
      والسبب معه في القراءة نفسها. */

@@ -14,6 +14,7 @@ import {
 } from "@/lib/waiting-list";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +28,7 @@ const TIME_PATTERN = /^\d{1,2}:\d{2}$/;
  * الاتصال به ولا ملاحظاتها.
  */
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
-  const guard = await authorize(context);
+  const guard = await authorize(context, "read");
   if ("response" in guard) return guard.response;
 
   try {
@@ -50,12 +51,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
  * صفَّه ولو نادى المسار مباشرةً. **إخفاءُ الزر في الشاشة ليس تفويضًا.**
  */
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
-  const guard = await authorize(context);
+  const guard = await authorize(context, "write");
   if ("response" in guard) return guard.response;
   const { id, session } = guard;
-  if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canEditAppointments"))) {
-    return receptionPermissionDenied("canEditAppointments");
-  }
 
   let body: Record<string, unknown>;
   try {
@@ -259,6 +257,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
  */
 async function authorize(
   context: { params: Promise<{ id: string }> },
+  mode: "read" | "write",
 ): Promise<
   | { response: NextResponse }
   | {
@@ -274,6 +273,47 @@ async function authorize(
         { message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 },
       ),
     };
+  }
+  if (mode === "read") {
+    if (session.role === "reception") {
+      const [canViewVisits, canViewAppointments] = await Promise.all([
+        hasLiveReceptionPermission(session, "canViewVisits"),
+        hasLiveReceptionPermission(session, "canViewAppointments"),
+      ]);
+      if (!canViewVisits && !canViewAppointments) {
+        return { response: receptionPermissionDenied("canViewVisits") };
+      }
+    } else if (session.role === "admin") {
+      const [canViewVisits, canViewAppointments] = await Promise.all([
+        hasLiveStaffRolePermission(session, "canViewVisits"),
+        hasLiveStaffRolePermission(session, "canViewAppointments"),
+      ]);
+      if (!canViewVisits && !canViewAppointments) {
+        return { response: staffRolePermissionDenied(session.role, "canViewVisits") };
+      }
+    } else if (session.role === "assistant") {
+      if (!(await hasLiveStaffRolePermission(session, "canViewVisits"))) {
+        return { response: staffRolePermissionDenied(session.role, "canViewVisits") };
+      }
+    } else if (session.role !== "doctor") {
+      return {
+        response: NextResponse.json({ message: "عرض قائمة الانتظار لصلاحية الزيارات أو المواعيد." }, { status: 403 }),
+      };
+    }
+  } else {
+    if (session.role === "reception") {
+      if (!(await hasLiveReceptionPermission(session, "canEditAppointments"))) {
+        return { response: receptionPermissionDenied("canEditAppointments") };
+      }
+    } else if (session.role === "admin" || session.role === "doctor") {
+      if (!(await hasLiveStaffRolePermission(session, "canEditAppointments"))) {
+        return { response: staffRolePermissionDenied(session.role, "canEditAppointments") };
+      }
+    } else {
+      return {
+        response: NextResponse.json({ message: "تعديل قائمة الانتظار لمن يملك صلاحية تعديل المواعيد." }, { status: 403 }),
+      };
+    }
   }
   const { id: rawId } = await context.params;
   const id = Number(rawId);

@@ -15,6 +15,7 @@ import {
 } from "@/lib/portal-settings";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { requireSessionStrict } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,9 @@ export async function GET() {
   const access = await getPortalStaffAccess(session.userId, session);
   if (!access || !access.isActive || access.role !== "admin") {
     return NextResponse.json({ message: "هذه الصفحة مخصّصة للإدارة فقط." }, { status: 403 });
+  }
+  if (!access.isOwner && !(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+    return staffRolePermissionDenied(session.role, "canViewSettings");
   }
 
   const [grants, readiness, settings, announcements] = await Promise.all([

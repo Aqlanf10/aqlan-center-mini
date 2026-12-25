@@ -3,6 +3,7 @@ import { SETTINGS_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import {
   getAiProvider,
   saveAiProvider,
@@ -25,6 +26,9 @@ export async function PUT(
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "تعديل مزود الذكاء الاصطناعي للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
   }
 
   const { id } = await params;
@@ -69,6 +73,9 @@ export async function DELETE(
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "حذف مزود الذكاء الاصطناعي للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
   }
 
   const { id } = await params;

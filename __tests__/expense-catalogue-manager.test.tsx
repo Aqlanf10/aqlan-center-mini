@@ -174,6 +174,7 @@ describe("expense manager catalogue-only response handling", () => {
   });
 
   it("deliberately discards unsaved budget edits when reloading rather than carrying them through permission changes", async () => {
+    hooks.session = { username: "synthetic-admin", role: "admin", isOwner: true };
     fetchMock.mockResolvedValueOnce(response(full)); render(); await settle();
     const budget = render().nodes.find((node) => node.type === "input" && node.props.type === "number" && node.props.value === 123400)!;
     (budget.props.onChange as (event: unknown) => void)({ target: { value: "321000" } });

@@ -376,7 +376,19 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
     await procurement.issuePurchaseOrder(adminActor, key(), order1);
 
     // 3. Operational receiving via /api/inventory/procurement/receiving
+    // Reception is denied inventory access by default until explicitly granted by Owner.
     auth.session = receptionSession;
+    expect((await receivingGet(new Request("http://test.invalid/api/inventory/procurement/receiving"))).status).toBe(403);
+    expect((await receivingPost(jsonPost("http://test.invalid/api/inventory/procurement/receiving", {
+      command: "receipt.post",
+      operationKey: key(),
+      document: { id: key(), version: 1, orderId: order1.id, orderVersion: 1, branchId: "clinic", supplierPartyId, actualArrivalDate: today(), lines: [] },
+    }))).status).toBe(403);
+    await pool.query("UPDATE users SET permissions = $2 WHERE id = $1", [
+      receptionSession.userId,
+      JSON.stringify({ canViewInventory: true, canRecordInventoryMovements: true }),
+    ]);
+
     const workbenchRes = await receivingGet(new Request("http://test.invalid/api/inventory/procurement/receiving"));
     expect(workbenchRes.status).toBe(200);
     const workbench = await workbenchRes.json();

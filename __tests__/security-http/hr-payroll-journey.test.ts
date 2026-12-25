@@ -222,11 +222,16 @@ for(const width of [390,1280]){
   const staff=await api("POST","/api/hr/staff",{fullName:name,department:"secretariat",jobTitle:"Synthetic night shift",hireDate:"2026-01-01",endDate:null,phone:null,note:null,workStatus:"active",contractKind:"salary",salaryAmountMinor:1000,salaryCurrency:"YER",salaryPeriod:"monthly",salaryEffectiveOn:"2026-01-01"});expect(staff.status).toBe(201);
   const staffId=staff.body.staff?.id ?? staff.body.id;
   expect((await api("POST","/api/hr/schedules",{staffId,name,scheduleType:"night",effectiveFrom:"2026-01-01",workingDays:[0,1,2,3,4,5,6],shiftStartTime:"22:00",shiftEndTime:"06:00",crossesMidnight:true})).status).toBe(201);
-  expect((await api("POST","/api/hr/attendance",{staffId,punchType:"check_in",punchTime:"2026-08-01T22:00:00+03:00"},h.sessions.reception.cookie)).status).toBe(201);
-  const out=await api("POST","/api/hr/attendance",{staffId,punchType:"check_out",punchTime:"2026-08-02T06:00:00+03:00"},h.sessions.reception.cookie);expect(out.status).toBe(201);
-  const page=await context.newPage();await page.setViewportSize({width,height:900});
+  // Reception is denied HR attendance by default until explicitly granted by the Owner.
+  expect((await api("POST","/api/hr/attendance",{staffId,punchType:"check_in",punchTime:"2026-08-01T22:00:00+03:00"},h.sessions.reception.cookie)).status).toBe(403);
+  const prevRecPerms=(await db.query<{permissions:string|null}>("SELECT permissions FROM users WHERE username='secreception'")).rows[0]?.permissions ?? null;
+  await db.query("UPDATE users SET permissions=$1 WHERE username='secreception'",[JSON.stringify({canViewHrDirectory:true,canManageHrAttendance:true})]);
   let reviewerContext:BrowserContext|undefined;
+  let page:Page|undefined;
   try{
+   expect((await api("POST","/api/hr/attendance",{staffId,punchType:"check_in",punchTime:"2026-08-01T22:00:00+03:00"},h.sessions.reception.cookie)).status).toBe(201);
+   const out=await api("POST","/api/hr/attendance",{staffId,punchType:"check_out",punchTime:"2026-08-02T06:00:00+03:00"},h.sessions.reception.cookie);expect(out.status).toBe(201);
+   page=await context.newPage();await page.setViewportSize({width,height:900});
    await page.goto(`${baseUrl}/hr`,{waitUntil:"domcontentloaded"});await page.getByRole("tab",{name:"الدوام والحضور"}).click();
    await page.locator('section[aria-label="الدوام والحضور"] input[type="date"]').fill("2026-08-01");
    const row=page.locator('section[aria-label="الدوام والحضور"] tbody tr').filter({hasText:name});await row.getByRole("button",{name:"تصحيح",exact:false}).click();
@@ -319,7 +324,10 @@ for(const width of [390,1280]){
      await rolePage.screenshot({path:join(evidence,`hr-nextday-${role}-${width}.png`),fullPage:true});
     }finally{await roleContext.close();}
    }
-  }finally{await reviewerContext?.close();await page.close();}
+  }finally{
+   await db.query("UPDATE users SET permissions=$1 WHERE username='secreception'",[prevRecPerms]);
+   await reviewerContext?.close();await page?.close();
+  }
  });
 }
 

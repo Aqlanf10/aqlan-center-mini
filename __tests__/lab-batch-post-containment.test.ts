@@ -12,12 +12,17 @@ const boundary = vi.hoisted(() => ({
     username: string; role: string; permissions: Record<string, unknown>;
   } | null,
   requireSession: vi.fn(),
+  hasStaffPermission: vi.fn().mockResolvedValue(true),
   ensureSchema: vi.fn(), getSettings: vi.fn(), ratesFromSettings: vi.fn(),
   settleLabOrdersBatch: vi.fn(), recordAudit: vi.fn(),
   listParties: vi.fn(), partyDueByCurrency: vi.fn(), listLabOrders: vi.fn(),
   listAppointmentsByDate: vi.fn(), findUserByUsername: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({ requireSession: boundary.requireSession }));
+vi.mock("@/lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: boundary.hasStaffPermission,
+  staffRolePermissionDenied: () => new Response(JSON.stringify({ message: "صلاحية غير ممنوحة." }), { status: 403 }),
+}));
 vi.mock("@/lib/db", () => ({ ...boundary, CLINIC_TIME_ZONE: "UTC" }));
 
 import { POST } from "../app/api/finance/lab-reconciliation/route";
@@ -88,6 +93,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   boundary.session = { username: "synthetic-admin", role: "admin", permissions: {} };
   boundary.requireSession.mockImplementation(async () => boundary.session);
+  boundary.hasStaffPermission.mockResolvedValue(true);
   boundary.ensureSchema.mockResolvedValue(undefined);
   boundary.getSettings.mockResolvedValue(settings);
   boundary.ratesFromSettings.mockReturnValue(serverRates);

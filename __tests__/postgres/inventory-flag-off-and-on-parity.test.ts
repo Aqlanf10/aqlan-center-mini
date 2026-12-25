@@ -584,42 +584,52 @@ describe.sequential("INVENTORY_INTEGRATION_ENABLED OFF vs ON parity on real Post
       );
       expect(orderRes.status).toBe(201);
 
-      // 3. Operational receiving (reception): 3 boxes = 30 pieces accepted into Main Store, zero payables
+      // 3. Operational receiving (reception): denied 403 by default until explicitly granted by Owner
       auth.session = receptionSession;
       const portionId = key();
       const receiptId = key();
+      const receiptBody = {
+        command: "receipt.post",
+        operationKey: key(),
+        document: {
+          id: receiptId,
+          version: 1,
+          orderId,
+          orderVersion: 1,
+          branchId: "clinic",
+          supplierPartyId,
+          actualArrivalDate: today(),
+          lines: [
+            {
+              orderLineId,
+              arrivedQuantity: "3",
+              portions: [
+                {
+                  id: portionId,
+                  quantity: "3",
+                  disposition: "accepted",
+                  lotCode: "LOT-FLAG-01",
+                  expiryDate: "2099-12-31",
+                  locationId: storeId,
+                  damaged: false,
+                  reason: "Accepted 3 boxes intact",
+                },
+              ],
+            },
+          ],
+        },
+      };
+      expect((await receivingGet(new Request("http://test.invalid/api/inventory/procurement/receiving"))).status).toBe(403);
+      expect((await receivingPost(jsonPost("http://test.invalid/api/inventory/procurement/receiving", receiptBody))).status).toBe(403);
+
+      await pool.query("UPDATE users SET permissions = $2 WHERE id = $1", [
+        receptionSession.userId,
+        JSON.stringify({ canViewInventory: true, canRecordInventoryMovements: true }),
+      ]);
+
+      // With explicit Owner grant: 3 boxes = 30 pieces accepted into Main Store, zero payables
       const receiptRes = await receivingPost(
-        jsonPost("http://test.invalid/api/inventory/procurement/receiving", {
-          command: "receipt.post",
-          operationKey: key(),
-          document: {
-            id: receiptId,
-            version: 1,
-            orderId,
-            orderVersion: 1,
-            branchId: "clinic",
-            supplierPartyId,
-            actualArrivalDate: today(),
-            lines: [
-              {
-                orderLineId,
-                arrivedQuantity: "3",
-                portions: [
-                  {
-                    id: portionId,
-                    quantity: "3",
-                    disposition: "accepted",
-                    lotCode: "LOT-FLAG-01",
-                    expiryDate: "2099-12-31",
-                    locationId: storeId,
-                    damaged: false,
-                    reason: "Accepted 3 boxes intact",
-                  },
-                ],
-              },
-            ],
-          },
-        }),
+        jsonPost("http://test.invalid/api/inventory/procurement/receiving", receiptBody),
       );
       expect(receiptRes.status).toBe(201);
       expect(await receiptRes.json()).toMatchObject({ id: receiptId, status: "posted", financialEffects: 0 });

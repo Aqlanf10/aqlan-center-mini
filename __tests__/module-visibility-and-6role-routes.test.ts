@@ -479,7 +479,7 @@ describe("independent clinical and financial read witnesses (converted to strict
 
   it("witness #4 fixed: assistant with clinical-read grant but no financial-context grant receives clinical data with procedure prices and total redacted", async () => {
     mocks.requireSession.mockResolvedValue({userId:6, username:"syn_assist", role:"assistant", expiresAt:Date.now()+60000});
-    mocks.hasLiveStaffRolePermission.mockImplementation(async(_s:unknown,key:string)=>key==="canViewClinicalRecord");
+    mocks.hasLiveStaffRolePermission.mockImplementation(async(_s:unknown,key:string)=>key==="canViewClinicalRecord"||key==="canViewPatients");
     mocks.getClinicalVisit.mockResolvedValue({id:1,patientId:1,arrivedAt:new Date().toISOString(),diagnosis:"clinical ok",totalMinor:4321,procedures:[{serviceName:"Cleaning",unitPriceMinor:4321,totalMinor:4321}]});
     const res=await witnessClinical(new Request("http://t.invalid/api/visits/1/clinical"),{params:Promise.resolve({id:"1"})});
     expect(res.status).toBe(200);
@@ -827,8 +827,8 @@ describe("per-role live revocation and concurrent/interleaved session isolation 
     const asstB: SessionStub = { userId: 72, username: "syn_asst_b", role: "assistant", expiresAt: Date.now() + 60_000 };
 
     const grants: Record<number, Record<string, boolean>> = {
-      71: { canViewClinicalRecord: true, canDocumentClinicalVisit: true, canViewVisitFinancialContext: true },
-      72: { canViewClinicalRecord: true, canDocumentClinicalVisit: true, canViewVisitFinancialContext: true },
+      71: { canViewPatients: true, canViewClinicalRecord: true, canDocumentClinicalVisit: true, canViewVisitFinancialContext: true },
+      72: { canViewPatients: true, canViewClinicalRecord: true, canDocumentClinicalVisit: true, canViewVisitFinancialContext: true },
     };
 
     mocks.hasLiveStaffRolePermission.mockImplementation(async (s: SessionStub, key: string) => grants[s.userId]?.[key] === true);

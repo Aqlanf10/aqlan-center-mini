@@ -33,6 +33,9 @@ beforeEach(async () => {
   row = originalRow(); linked = false; invoice = false; doctorActive = true; auditFailure = false; history = false;
   boundary.query.mockImplementation(async (sql: string) => {
     if (/FROM lab_orders WHERE id=\$1 FOR UPDATE/.test(sql)) return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+    if (/FROM users WHERE/i.test(sql)) {
+      return { rows: [{ id: 1, username: "synthetic-admin", display_name: "Admin", role: "admin", is_active: true, permissions: "{}" }], rowCount: 1 };
+    }
     if (/kind='doctor'/.test(sql)) return { rows: doctorActive ? [{ id: 7 }] : [], rowCount: doctorActive ? 1 : 0 };
     if (/SELECT id FROM payables WHERE lab_order_id/.test(sql)) return { rows: linked ? [{ id: 77 }] : [], rowCount: linked ? 1 : 0 };
     if (/SELECT id FROM lab_order_tracking/.test(sql)) return { rows: history ? [{ id: 99 }] : [], rowCount: history ? 1 : 0 };

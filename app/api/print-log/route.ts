@@ -62,6 +62,9 @@ export async function POST(request: Request) {
     if (!["doctor", "admin"].includes(session.role) || !/^[1-9]\d*$/.test(docId) || !Number.isSafeInteger(Number(docId))) {
       return NextResponse.json({ message: "الطلب غير متاح." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
     }
+    if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+      return staffRolePermissionDenied(session.role, "canViewPatients");
+    }
     const order = await getRadiologyRequest(Number(docId)).catch(() => null);
     if (!order || !await canAccessPatient(session, order.patientId).catch(() => false)) {
       return NextResponse.json({ message: "الطلب غير متاح." }, { status: 404, headers: { "Cache-Control": "private, no-store" } });
@@ -92,6 +95,16 @@ export async function POST(request: Request) {
     docId = String(saved.id);
   } else if (!(docType === "receipt" ? canViewMoney(session.role) : canHandleMoney(session.role))) {
     return NextResponse.json({ message: "المستندات المالية للإدارة والاستقبال." }, { status: 403 });
+  } else if (session.role === "admin") {
+    const adminPerm =
+      docType === "invoice"
+        ? "canViewInvoices"
+        : docType === "voucher"
+          ? "canViewExpenses"
+          : "canViewPatientPayments";
+    if (!(await hasLiveStaffRolePermission(session, adminPerm))) {
+      return staffRolePermissionDenied(session.role, adminPerm);
+    }
   }
 
   try {

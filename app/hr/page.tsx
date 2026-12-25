@@ -57,9 +57,23 @@ function HrPageView() {
   const requestedTab = searchParams.get('tab') as HrTab;
   const hydrated = useSyncExternalStore(subscribeHydration, clientHydrated, serverHydrated);
   const admin = isAdmin(session?.role);
-  const allowed = (id: HrTab) => ['tasks', 'leaves'].includes(id) || admin || (id === 'attendance' && session?.role === 'reception');
+  const isReception = session?.role === "reception";
+  const receptionCanManageHrAttendance =
+    isReception && session?.effectivePermissions?.canManageHrAttendance === true;
+  const receptionCanViewHrDirectory =
+    isReception && session?.effectivePermissions?.canViewHrDirectory === true;
+  const canSeeAttendance = admin || receptionCanManageHrAttendance;
+  const canSeeLeaves = !isReception || receptionCanManageHrAttendance;
+  const allowed = (id: HrTab) =>
+    id === "tasks" ||
+    (id === "leaves" && canSeeLeaves) ||
+    admin ||
+    (id === "attendance" && receptionCanManageHrAttendance);
   const tab = HR_TABS.includes(requestedTab) && allowed(requestedTab) ? requestedTab : 'tasks';
-  const staffId = admin || session?.role === 'reception' ? hrId(searchParams.get('staffId')) : '';
+  const staffId =
+    admin || receptionCanViewHrDirectory || receptionCanManageHrAttendance
+      ? hrId(searchParams.get('staffId'))
+      : '';
   const contractId = admin ? hrId(searchParams.get('contractId')) : '';
   const requestedProfileTab = searchParams.get('profileTab') as HrProfileTab;
   const profileTab = PROFILE_TABS.includes(requestedProfileTab) ? requestedProfileTab : 'overview';
@@ -104,8 +118,8 @@ function HrPageView() {
     { id: "staff", label: "الطاقم", Icon: Users, visible: admin },
     { id: "identity", label: "معاينة الهوية", Icon: ScanFace, visible: admin },
     { id: "contracts", label: "العقود", ariaLabel: "📄 العقود", Icon: FileText, visible: admin },
-    { id: "attendance", label: "الدوام والحضور", Icon: Clock, visible: admin || session?.role === "reception" },
-    { id: "leaves", label: "الإجازات", Icon: CalendarOff, visible: true },
+    { id: "attendance", label: "الدوام والحضور", Icon: Clock, visible: canSeeAttendance },
+    { id: "leaves", label: "الإجازات", Icon: CalendarOff, visible: canSeeLeaves },
     { id: "payroll", label: "المسير والصرف", Icon: Wallet, visible: admin },
     { id: "reports", label: "التقارير", Icon: BarChart3, visible: admin },
     { id: "settings", label: "الإعدادات", Icon: Settings, visible: admin },
@@ -170,8 +184,8 @@ function HrPageView() {
         {tab === "contracts" && admin && !contractId && !contractSaves[owner] && session?.isOwner === true &&
           <OwnerContractTrashPanel key={owner} onChange={() => bumpContractTrashRevision(v => v + 1)} />}
         {tab === "contracts" && admin && <HrContractsPanel key={`${owner}:${staffId}:${contractId}:${contractTrashRevision}`} session={session} pendingSave={contractSaves[owner]} saveAdmission={saveAdmission} mountSaveAdmission={saveAdmissionGate.mount} onReserveSave={reserveContractSave} onSettleSave={settleContractSave} />}
-        {tab === "attendance" && <HrAttendancePanel key={`${owner}:${staffId}`} isAdmin={admin} />}
-        {tab === "leaves" && <HrLeavesPanel key={`${owner}:${staffId}`} isAdmin={admin} />}
+        {tab === "attendance" && canSeeAttendance && <HrAttendancePanel key={`${owner}:${staffId}`} isAdmin={admin} />}
+        {tab === "leaves" && canSeeLeaves && <HrLeavesPanel key={`${owner}:${staffId}`} isAdmin={admin} />}
         {tab === "payroll" && admin && <div key={owner} className="space-y-4"><HrPayrollHistoryPanel /><HrPayrollPanel /></div>}
         {tab === "reports" && admin && <HrReportsPanel key={owner} />}
         {tab === "settings" && admin && <HrSettingsPanel key={owner} />}

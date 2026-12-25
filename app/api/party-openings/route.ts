@@ -10,6 +10,7 @@ import { rateFromSettings } from "@/lib/settings";
 import { clinicDateString } from "@/lib/schedule";
 import { canViewFinancialReports } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +38,12 @@ export async function GET() {
   if (!canViewFinancialReports(session.role)) {
     return NextResponse.json({ message: "الأرصدة السابقة لمن يرى التقارير المالية." }, { status: 403 });
   }
+  if (
+    (session.role === "admin" || session.role === "accountant") &&
+    !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+  }
   try {
     const [openings, labs, suppliers] = await Promise.all([
       listPartyOpenings(), listParties("lab"), listParties("supplier"),
@@ -61,6 +68,9 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (session.role !== "admin") return adminOnly();
+  if (!(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
+    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
+  }
   const source = await readBody(request);
   if (source instanceof NextResponse) return source;
 
@@ -113,6 +123,9 @@ export async function PATCH(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (session.role !== "admin") return adminOnly();
+  if (!(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
+    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
+  }
   const source = await readBody(request);
   if (source instanceof NextResponse) return source;
   const reason = text(source.reason, 300);

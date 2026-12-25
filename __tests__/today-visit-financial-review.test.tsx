@@ -13,14 +13,14 @@ vi.mock("react", async (original) => {
   return { ...react,
     useState: (initial: unknown) => {
       const index = state.cursor++;
-      const value = index === 8 ? { visitId: 10, financialReviewRequired: state.review, duesMinor: state.dues,
+      const value = index === 9 ? { visitId: 10, financialReviewRequired: state.review, duesMinor: state.dues,
         remainingMinor: state.remaining ?? state.dues,
         dueRecommendation: buildCheckoutDueRecommendation({ patientId: 1, visitInvoiceId: state.invoiceId, current: { YER: state.balance },
           sources: state.invoiceId === null ? [] : [{ kind: "visit_invoice", authorityId: state.invoiceId, currency: "YER", invoiceId: state.invoiceId,
             openingCurrency: null, remainingMinor: state.remaining ?? state.dues, dueNowMinor: state.remaining ?? state.dues, available: true }] }), invoiceCurrency: "YER", invoiceId: state.invoiceId, sessionsCompleted: 0,
         nextPlannedVisit: null, labOrdersCreated: 0, materialsDeducted: 0 }
-        : index === 9 ? state.read : index === 4 ? (state.previousBalance ? [{ currency: "YER", balanceMinor: state.previousBalance }] : [])
-          : index === 5 ? (state.balance ? [{ currency: "YER", balanceMinor: state.balance }] : [])
+        : index === 10 ? state.read : index === 5 ? (state.previousBalance ? [{ currency: "YER", balanceMinor: state.previousBalance }] : [])
+          : index === 6 ? (state.balance ? [{ currency: "YER", balanceMinor: state.balance }] : [])
           : typeof initial === "function" ? initial() : initial;
       return [value, () => undefined];
     },

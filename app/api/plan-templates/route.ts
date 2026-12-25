@@ -3,6 +3,8 @@ import { findUserByUsername, getSettings, listServices } from "@/lib/db";
 import { canViewMoney, isAdmin } from "@/lib/roles";
 import { effectiveTemplates } from "@/lib/specialty-templates";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -20,20 +22,45 @@ export async function GET() {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
+  if (session.role === "reception") {
+    const [canViewPlans, canViewSettings] = await Promise.all([
+      hasLiveReceptionPermission(session, "canViewPlans"),
+      hasLiveReceptionPermission(session, "canViewSettings"),
+    ]);
+    if (!canViewPlans && !canViewSettings) {
+      return receptionPermissionDenied("canViewPlans");
+    }
+  } else if (session.role === "admin" || session.role === "doctor") {
+    const [canViewPlans, canViewSettings] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewPlans"),
+      hasLiveStaffRolePermission(session, "canViewSettings"),
+    ]);
+    if (!canViewPlans && !canViewSettings) {
+      return staffRolePermissionDenied(session.role, "canViewPlans");
+    }
+  } else {
+    return NextResponse.json({ message: "قوالب خطط العلاج للأطباء والاستقبال والإدارة فقط." }, { status: 403 });
+  }
   try {
     let showPrices = canViewMoney(session.role);
     if (session.role === "doctor") {
       const user = await findUserByUsername(session.username).catch(() => null);
       showPrices = Boolean(user?.permissions?.canViewServicePrices);
     }
-    const [settings, catalog] = await Promise.all([getSettings(), listServices()]);
+    const [settings, catalog, canEdit] = await Promise.all([
+      getSettings(),
+      listServices(),
+      isAdmin(session.role)
+        ? hasLiveStaffRolePermission(session, "canEditOperationalSettings")
+        : Promise.resolve(false),
+    ]);
     const { templates, customized } = effectiveTemplates(settings["plans.specialty_templates"]);
     const services = catalog.map((service) => ({
       id: service.id, name: service.name, category: service.category,
       sortOrder: service.sortOrder, isActive: service.isActive,
       priceMinor: showPrices ? service.priceMinor : null,
     }));
-    return NextResponse.json({ templates, customized, canEdit: isAdmin(session.role), services, showPrices });
+    return NextResponse.json({ templates, customized, canEdit, services, showPrices });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل قوالب الخطط." }, { status: 500 });
   }

@@ -1,7 +1,9 @@
 import { doctorOwnsPatient, findUserByUsername, patientHasVisitToday, type DbClient } from "./db";
 import type { SessionPayload } from "./auth";
 import type { DoctorPermissions } from "./doctor-permissions";
+import { financeAccessFor } from "./finance-permissions";
 import { hasLiveReceptionPermission } from "./reception-permissions-server";
+import { hasLiveStaffRolePermission } from "./staff-role-permissions-server";
 import { canViewMoney } from "./roles";
 
 /** حارس مشترك للبيانات الطبية والطباعة؛ فشل القراءة أو غياب الربط لا يفتح ملفًا. */
@@ -14,7 +16,20 @@ export async function canAccessPatient(
   cephAction?: "read" | "write" | "print",
 ): Promise<boolean> {
   if (client && session.expiresAt < Date.now()) return false;
-  if (session.role === "admin") return true;
+  if (session.role === "admin") {
+    const adminPerm =
+      permission === "canEditPatient"
+        ? "canEditPatient"
+        : permission === "canViewPlans"
+          ? "canViewPlans"
+          : permission === "canEditPlans"
+            ? "canEditPlans"
+            : permission === "canViewPatientPayments"
+              ? "canViewPatientPayments"
+              : "canViewPatients";
+    const allowed = await hasLiveStaffRolePermission(session, adminPerm, client);
+    return allowed && (!client || session.expiresAt >= Date.now());
+  }
   // Reception may upload external documents when permitted, but never read clinical media.
   // Keep administrative and per-patient collection access unchanged.
   if (session.role === "reception") {
@@ -23,11 +38,22 @@ export async function canAccessPatient(
       const allowed = await hasLiveReceptionPermission(session, "canUploadXrays", client);
       return allowed && (!client || session.expiresAt >= Date.now());
     }
-    return true;
+    if (!(await hasLiveReceptionPermission(session, "canViewPatients", client))) return false;
+    if (permission === "canEditPatient" && !(await hasLiveReceptionPermission(session, "canEditPatient", client))) {
+      return false;
+    }
+    if (permission === "canViewPlans" && !(await hasLiveReceptionPermission(session, "canViewPlans", client))) {
+      return false;
+    }
+    if (permission === "canViewPatientPayments" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments", client))) {
+      return false;
+    }
+    return !client || session.expiresAt >= Date.now();
   }
   /* (P0-F) المساعد السريري: مرضى زيارات اليوم وحدهم — وبلا صلاحيات طبيبٍ إضافية (مدفوعات، أشعة…). */
   if (session.role === "assistant") {
     if (permission) return false;
+    if (!(await hasLiveStaffRolePermission(session, "canViewPatients", client))) return false;
     const allowed = await (client ? patientHasVisitToday(patientId, client) : patientHasVisitToday(patientId)).catch(() => false);
     return allowed && (!client || session.expiresAt >= Date.now());
   }
@@ -62,5 +88,9 @@ export async function canAccessPatient(
 export async function canViewPatientMoney(session: SessionPayload, patientId: number): Promise<boolean> {
   if (session.role === "doctor") return canAccessPatient(session, patientId, "canViewPatientPayments");
   if (session.role === "reception") return hasLiveReceptionPermission(session, "canViewPatientPayments");
+  if (session.role === "admin") return hasLiveStaffRolePermission(session, "canViewPatientPayments");
+  if (session.role === "cashier" || session.role === "accountant") {
+    return financeAccessFor(session.role, session.financeAccess).viewPatientLedger;
+  }
   return canViewMoney(session.role);
 }

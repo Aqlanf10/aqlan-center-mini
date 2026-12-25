@@ -11,6 +11,8 @@ import {
 } from "@/lib/db";
 import { LAPSE_OPTIONS } from "@/lib/recall";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +20,27 @@ const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
 
 export async function GET(request: Request) {
-  if (!(await requireSession())) return denied();
+  const session = await requireSession();
+  if (!session) return denied();
+  if (session.role === "reception") {
+    const [canViewPatients, canViewAppointments] = await Promise.all([
+      hasLiveReceptionPermission(session, "canViewPatients"),
+      hasLiveReceptionPermission(session, "canViewAppointments"),
+    ]);
+    if (!canViewPatients && !canViewAppointments) {
+      return receptionPermissionDenied("canViewPatients");
+    }
+  } else if (session.role === "admin") {
+    const [canViewPatients, canViewAppointments] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewPatients"),
+      hasLiveStaffRolePermission(session, "canViewAppointments"),
+    ]);
+    if (!canViewPatients && !canViewAppointments) {
+      return staffRolePermissionDenied(session.role, "canViewPatients");
+    }
+  } else if (session.role !== "doctor") {
+    return NextResponse.json({ message: "قائمة المتابعة للاستقبال والأطباء والإدارة فقط." }, { status: 403 });
+  }
   const requested = Number(new URL(request.url).searchParams.get("weeks") ?? 6);
   // المدة من قائمة مغلقة لا من الطلب مباشرة: رقمٌ ضخم يجعل الاستعلام يمسح الجدول كله.
   const weeks = (LAPSE_OPTIONS as readonly number[]).includes(requested) ? requested : 6;
@@ -44,6 +66,23 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (session.role !== "admin" && session.role !== "reception") {
     return NextResponse.json({ message: "تسجيل المتابعة للاستقبال والإدارة." }, { status: 403 });
+  }
+  if (session.role === "reception") {
+    const [canEditAppointments, canViewPatients] = await Promise.all([
+      hasLiveReceptionPermission(session, "canEditAppointments"),
+      hasLiveReceptionPermission(session, "canViewPatients"),
+    ]);
+    if (!canEditAppointments && !canViewPatients) {
+      return receptionPermissionDenied("canEditAppointments");
+    }
+  } else {
+    const [canEditAppointments, canViewPatients] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canEditAppointments"),
+      hasLiveStaffRolePermission(session, "canViewPatients"),
+    ]);
+    if (!canEditAppointments && !canViewPatients) {
+      return staffRolePermissionDenied(session.role, "canEditAppointments");
+    }
   }
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;

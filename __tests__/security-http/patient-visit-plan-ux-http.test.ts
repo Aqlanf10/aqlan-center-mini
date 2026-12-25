@@ -108,7 +108,16 @@ describe("(P4) manual visit materials", () => {
   });
 
   it("refuses a patient that is not the visit's, another doctor's visit, a stock shortage, and the reserved auto tag", async () => {
-    await expectArabic(await post("reception", `/api/inventory/${itemId}/movements`, { kind: "out", qty: 1, visitId: ownedVisit, patientId: otherId }), 400);
+    await expectArabic(await post("reception", `/api/inventory/${itemId}/movements`, { kind: "out", qty: 1, visitId: ownedVisit, patientId: otherId }), 403);
+    const { rows: [prev] } = await db.query<{ permissions: string | null }>(`SELECT permissions FROM users WHERE username = 'secreception'`);
+    await db.query(`UPDATE users SET permissions = $1 WHERE username = 'secreception'`, [
+      JSON.stringify({ canViewInventory: true, canRecordInventoryMovements: true }),
+    ]);
+    try {
+      await expectArabic(await post("reception", `/api/inventory/${itemId}/movements`, { kind: "out", qty: 1, visitId: ownedVisit, patientId: otherId }), 400);
+    } finally {
+      await db.query(`UPDATE users SET permissions = $1 WHERE username = 'secreception'`, [prev?.permissions ?? null]);
+    }
     await expectArabic(await post("doctorA", `/api/inventory/${itemId}/movements`, { kind: "out", qty: 1, visitId: otherVisit }), 403);
     await expectArabic(await get("doctorA", `/api/visits/${otherVisit}/materials`), 403);
     await expectArabic(await post("doctorA", `/api/inventory/${itemId}/movements`, { kind: "out", qty: 50, visitId: ownedVisit }), 409);

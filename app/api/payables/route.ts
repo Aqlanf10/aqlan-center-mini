@@ -4,8 +4,10 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { createPayable, getParty, getSettings, partyBalances, partyNativeBalanceSnapshot, partyStatement, recordAudit } from "@/lib/db";
 import { isCurrency, parseAmount, type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { canHandleMoney, canViewMoney } from "@/lib/roles";
+import { financeAccessFor } from "@/lib/finance-permissions";
 import { rateFromSettings } from "@/lib/settings";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +23,21 @@ export async function GET(request: Request) {
   // not the single-patient balance that reception may collect. Fail before DB reads.
   if (session.role === "reception" || !canViewMoney(session.role)) {
     return NextResponse.json({ message: "حسابات الموردين والمختبرات للإدارة المالية فقط." }, { status: 403 });
+  }
+  if (
+    session.role === "admin" &&
+    !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance")) &&
+    !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
+  }
+  if (session.role === "accountant") {
+    if (!financeAccessFor(session.role, session.financeAccess).viewSuppliers) {
+      return NextResponse.json({ message: "حسابات الموردين والمختبرات خارج الصلاحيات المالية الممنوحة." }, { status: 403 });
+    }
+    if (!(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+      return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+    }
   }
   const params = new URL(request.url).searchParams;
   const nativeView = params.has("view");
@@ -64,6 +81,12 @@ export async function POST(request: Request) {
   // A reception payment is patient-scoped; creating a supplier payable is not.
   if (session.role === "reception" || !canHandleMoney(session.role)) {
     return NextResponse.json({ message: "إنشاء التزامات الموردين للإدارة المالية فقط." }, { status: 403 });
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance"))) {
+    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
+  }
+  if (session.role === "cashier" && !(await hasLiveStaffRolePermission(session, "canRecordExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canRecordExpenses");
   }
 
   let body: unknown;

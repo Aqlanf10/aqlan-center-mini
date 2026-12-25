@@ -8,6 +8,7 @@ import { rateOf, refusalMessage, type SupplierPaymentRefusal } from "@/lib/suppl
 import { addDays, clinicDateString } from "@/lib/schedule";
 import { canViewFinancialReports, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import {
   buildBatchSettlementNote,
   detectLabAppointmentMismatches,
@@ -41,6 +42,9 @@ export async function GET(request: Request) {
   // requireSession() supplies a normalized, version-checked financeAccess.
   if (session.role === "accountant" && session.financeAccess?.viewReconciliation !== true) {
     return privateJson({ message: "مطابقة المختبرات خارج الصلاحيات المالية الممنوحة." }, 403);
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
+    return staffRolePermissionDenied(session.role, "canViewClinicFinance");
   }
   if (searchParams.has("view")) {
     // Financial ledger admission is stricter than legacy reconciliation reads. The
@@ -156,6 +160,12 @@ export async function POST(request: Request) {
       { message: "اعتماد التسويات وسندات الصرف للمدير وحده." },
       { status: 403 },
     );
+  }
+  if (
+    !(await hasLiveStaffRolePermission(session, "canManageSupplierFinance")) &&
+    !(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canManageSupplierFinance");
   }
 
   let body: unknown;

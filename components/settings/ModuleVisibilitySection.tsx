@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
 import type { Role } from "@/lib/roles";
@@ -38,6 +38,7 @@ export default function ModuleVisibilitySection({
   role,
   displayName,
   tab,
+  effectivePermissions,
   onNavigationBlockedChange,
   onSaved,
   historyActive = false,
@@ -47,6 +48,7 @@ export default function ModuleVisibilitySection({
   role: Role;
   displayName: string;
   tab: "permissions" | "history";
+  effectivePermissions?: Readonly<Record<string, boolean>> | null;
   onNavigationBlockedChange?: (blocked: boolean) => void;
   onSaved?: () => void;
   historyActive?: boolean;
@@ -54,6 +56,7 @@ export default function ModuleVisibilitySection({
 }) {
   const [view, setView] = useState<VisibilityView | null>(null);
   const [draft, setDraft] = useState<ModuleVisibilityMap | null>(null);
+  const [loadedEffectivePermissions, setLoadedEffectivePermissions] = useState<Readonly<Record<string, boolean>> | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -62,26 +65,57 @@ export default function ModuleVisibilitySection({
   const [audit, setAudit] = useState<VisibilityAuditEntry[] | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditRequest, setAuditRequest] = useState(0);
+  const loadedTargetRef = useRef<string | null>(null);
 
   const url = `/api/staff-access/${staffId}/module-visibility`;
+  const hasExternalEffectivePermissions = effectivePermissions !== undefined;
 
   useEffect(() => {
     if (tab !== "permissions") return;
     const cancel = new AbortController();
-    setView(null);
-    setDraft(null);
+    const targetKey = `${staffId}:${role}`;
+    const isTargetChange = loadedTargetRef.current !== targetKey;
+    loadedTargetRef.current = targetKey;
+    if (isTargetChange) {
+      setView(null);
+      setDraft(null);
+      setLoadedEffectivePermissions(null);
+      setStatus("");
+      setReason("");
+    }
     setError("");
-    setStatus("");
-    setReason("");
-    void fetch(url, { cache: "no-store", signal: cancel.signal })
-      .then(async (res) => {
+
+    const roleGrantsPromise =
+      !hasExternalEffectivePermissions && role !== "reception"
+        ? fetch(`/api/staff-access/${staffId}/role-grants`, { cache: "no-store", signal: cancel.signal })
+            .then(async (res) => {
+              if (!res.ok) return null;
+              const js = await res.json().catch(() => null);
+              if (js?.staff?.id === staffId && js.staff.grants && typeof js.staff.grants === "object") {
+                return js.staff.grants as Readonly<Record<string, boolean>>;
+              }
+              return null;
+            })
+            .catch(() => null)
+        : Promise.resolve(null);
+
+    void Promise.all([
+      fetch(url, { cache: "no-store", signal: cancel.signal }).then(async (res) => {
         const js = await res.json();
         if (!res.ok || js.staff?.id !== staffId) {
           throw new Error(js.message ?? "تعذّر تحميل إعدادات إظهار وإخفاء الوحدات.");
         }
+        return js.staff as VisibilityView;
+      }),
+      roleGrantsPromise,
+    ])
+      .then(([staffView, roleGrants]) => {
         if (!cancel.signal.aborted) {
-          setView(js.staff);
-          setDraft({ ...js.staff.visibility });
+          setView(staffView);
+          setDraft({ ...staffView.visibility });
+          if (!hasExternalEffectivePermissions) {
+            setLoadedEffectivePermissions(roleGrants);
+          }
         }
       })
       .catch((e) => {
@@ -90,7 +124,7 @@ export default function ModuleVisibilitySection({
         }
       });
     return () => cancel.abort();
-  }, [staffId, role, url, reload, refreshRevision, tab]);
+  }, [staffId, role, url, reload, refreshRevision, tab, hasExternalEffectivePermissions]);
 
   useEffect(() => {
     if (tab !== "history" || !historyActive) return;
@@ -287,7 +321,11 @@ export default function ModuleVisibilitySection({
                 const checked = draft[spec.key];
                 const saved = view.visibility[spec.key];
                 const isChanged = checked !== saved;
-                const rolePermitsByDefault = isModulePermittedForStaff(spec.key, { role });
+                const resolvedEffectivePermissions = effectivePermissions ?? loadedEffectivePermissions;
+                const staffPermitsModule = isModulePermittedForStaff(spec.key, {
+                  role,
+                  effectivePermissions: resolvedEffectivePermissions,
+                });
                 const inputId = `module-visibility-${staffId}-${spec.key}`;
 
                 return (
@@ -322,9 +360,9 @@ export default function ModuleVisibilitySection({
                           )}
                         </div>
                         <p className="text-xs text-slate-600">{spec.descriptionAr}</p>
-                        {!rolePermitsByDefault && (
+                        {!staffPermitsModule && (
                           <p className="text-[11px] font-semibold text-slate-500">
-                            خارج نطاق دور الحساب افتراضيًا — إظهارها هنا لا يمنح صلاحية الوصول إليها.
+                            خارج صلاحيات هذا الحساب حاليًا — إظهارها هنا لا يمنح صلاحية الوصول إليها.
                           </p>
                         )}
                       </div>

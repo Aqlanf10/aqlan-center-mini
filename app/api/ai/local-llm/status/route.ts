@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { isAdmin } from "@/lib/roles";
 import { probeLocalLlm } from "@/lib/local-llm/client";
 import { RECOMMENDED_LOCAL_MODELS } from "@/lib/local-llm/config";
@@ -21,6 +22,9 @@ export async function GET() {
       { message: "فحص حالة النموذج اللغوي المحلي متاح للمدير فقط." },
       { status: 403, headers: { "Cache-Control": "private, no-store" } },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+    return staffRolePermissionDenied(session.role, "canViewSettings");
   }
 
   const [probe, nlu] = await Promise.all([

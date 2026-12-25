@@ -189,7 +189,7 @@ describe("reception permissions server enforcement", () => {
           canPrintOwnReceipts: false,
           canUseAiChat: false,
           canCancelMistakenInvoices: false,
-          canViewInventory: false,
+          canViewInventory: true,
         },
       }),
     });

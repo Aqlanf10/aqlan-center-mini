@@ -6,6 +6,7 @@ import { parseAmount, CLINIC_BASE_CURRENCY, isCurrency } from "@/lib/money";
 import { clinicDateString } from "@/lib/schedule";
 import { canViewFinancialReports, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { openingBalanceAccess } from "@/lib/opening-access";
 
 export const dynamic = "force-dynamic";
@@ -30,6 +31,12 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!canViewFinancialReports(session.role)) return forbidden();
+  if (
+    (session.role === "admin" || session.role === "accountant") &&
+    !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+  }
 
   const search = new URL(request.url).searchParams;
   // (FIN-INT legacy) Dry run of a correction or deletion: the exact rule the write applies. Nothing is written.
@@ -82,6 +89,9 @@ export async function POST(request: Request) {
   const settings = await getSettings().catch(() => null);
   const access = openingBalanceAccess(session.role, settings?.["finance.reception_adds_opening_balance"] === "true");
   if (!access.add) return forbidden();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
+  }
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
@@ -166,6 +176,9 @@ export async function DELETE(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
   if (!isAdmin(session.role)) return forbidden();
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
+  }
 
   const params = new URL(request.url).searchParams;
   const patientId = Number(params.get("patientId"));

@@ -272,6 +272,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إخفاء المستندات للمدير وحده." }, { status: 403 });
   }
+  if (!(await hasLiveStaffRolePermission(session, "canEditPatient"))) {
+    return staffRolePermissionDenied(session.role, "canEditPatient");
+  }
   const id = await idFrom(context);
   if (!id) return NextResponse.json({ message: "رقم المستند غير صالح." }, { status: 400 });
 

@@ -2,13 +2,36 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getPool, ensureSchema, listServices, recordAudit } from "@/lib/db";
-import { canManageInventory } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
 const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+
+async function requireServiceMaterialsWrite(
+  session: NonNullable<Awaited<ReturnType<typeof requireSession>>>,
+) {
+  if (session.role === "reception") {
+    if (!(await hasLiveReceptionPermission(session, "canManageInventory"))) {
+      return receptionPermissionDenied("canManageInventory");
+    }
+    return null;
+  }
+  if (session.role === "admin") {
+    const [canManageInventory, canEditOperationalSettings] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canManageInventory"),
+      hasLiveStaffRolePermission(session, "canEditOperationalSettings"),
+    ]);
+    if (!canManageInventory && !canEditOperationalSettings) {
+      return staffRolePermissionDenied(session.role, "canManageInventory");
+    }
+    return null;
+  }
+  return NextResponse.json({ message: "ربط الخدمات بالمواد لمن يدير المخزون." }, { status: 403 });
+}
 
 /**
  * ربط الخدمات بالمستهلكات (§٢٠) — تعريف «ماذا يستهلك كل إجراء».
@@ -21,6 +44,25 @@ const denied = () =>
 export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "reception") {
+    const [canViewInventory, canViewSettings] = await Promise.all([
+      hasLiveReceptionPermission(session, "canViewInventory"),
+      hasLiveReceptionPermission(session, "canViewSettings"),
+    ]);
+    if (!canViewInventory && !canViewSettings) {
+      return receptionPermissionDenied("canViewInventory");
+    }
+  } else if (session.role === "admin" || session.role === "doctor") {
+    const [canViewInventory, canViewSettings] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewInventory"),
+      hasLiveStaffRolePermission(session, "canViewSettings"),
+    ]);
+    if (!canViewInventory && !canViewSettings) {
+      return staffRolePermissionDenied(session.role, "canViewInventory");
+    }
+  } else {
+    return NextResponse.json({ message: "ربط الخدمات بالمواد لمن يملك صلاحية المخزون أو الإعدادات." }, { status: 403 });
+  }
   const serviceIdRaw = Number(new URL(request.url).searchParams.get("serviceId"));
   const serviceId = Number.isInteger(serviceIdRaw) && serviceIdRaw > 0 ? serviceIdRaw : null;
 
@@ -59,9 +101,8 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canManageInventory(session.role)) {
-    return NextResponse.json({ message: "ربط الخدمات بالمواد لمن يدير المخزون." }, { status: 403 });
-  }
+  const writeDenied = await requireServiceMaterialsWrite(session);
+  if (writeDenied) return writeDenied;
 
   let body: unknown;
   try { body = await readJsonBody(request, JSON_BODY_LIMIT_BYTES); } catch (error) { const bounded = bodyErrorResponse(error); if (bounded) return bounded;
@@ -122,9 +163,8 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!canManageInventory(session.role)) {
-    return NextResponse.json({ message: "ربط الخدمات بالمواد لمن يدير المخزون." }, { status: 403 });
-  }
+  const writeDenied = await requireServiceMaterialsWrite(session);
+  if (writeDenied) return writeDenied;
 
   const id = Number(new URL(request.url).searchParams.get("id"));
   if (!Number.isInteger(id) || id <= 0) {

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
 import { isAdmin } from "@/lib/roles";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { getPool, getSettingsSafe } from "@/lib/db";
 import { SETTING_DEFAULTS } from "@/lib/settings";
 import { probeStorageReadiness } from "@/lib/storage-readiness";
@@ -22,6 +23,9 @@ export async function GET() {
   const session = await requireSession();
   if (!session || !isAdmin(session.role)) {
     return NextResponse.json({ message: "غير مصرّح." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+    return staffRolePermissionDenied(session.role, "canViewSettings");
   }
 
   const checks: ReadinessCheck[] = [];

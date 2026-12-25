@@ -165,9 +165,29 @@ describe("supplier ID validation through the real purchase writer", () => {
     expect(await state(f)).toEqual(before);
   });
 
-  it.each(["admin", "reception"])("preserves %s supplier purchase authorization", async role => {
+  it("preserves admin supplier purchase authorization", async () => {
     const f = await fixture(); const before = await state(f);
-    auth.session = { username: "synthetic-user", role };
+    auth.session = { username: "synthetic-user", role: "admin" };
+    expect((await request(f, { supplierPartyId: String(f.supplierId) })).status).toBe(201);
+    const saved = await state(f);
+    expect(saved.movements).toHaveLength(1);
+    expect(saved.payables).toHaveLength(before.payables.length + 1);
+    expect(saved.audit).toHaveLength(before.audit.length + 1);
+  });
+
+  it("denies default reception supplier purchase and preserves explicit Owner grant", async () => {
+    const f = await fixture(); const before = await state(f);
+    auth.session = { username: "synthetic-reception-default", role: "reception" };
+    expect((await request(f, { supplierPartyId: String(f.supplierId) })).status).toBe(403);
+    expect(await state(f)).toEqual(before);
+
+    const grantedUsername = "synthetic-reception-granted";
+    await purchaseTestSession(grantedUsername, "reception");
+    await db.getPool().query(
+      "UPDATE users SET permissions = $1 WHERE username = $2",
+      [JSON.stringify({ canRecordInventoryMovements: true }), grantedUsername],
+    );
+    auth.session = { username: grantedUsername, role: "reception" };
     expect((await request(f, { supplierPartyId: String(f.supplierId) })).status).toBe(201);
     const saved = await state(f);
     expect(saved.movements).toHaveLength(1);

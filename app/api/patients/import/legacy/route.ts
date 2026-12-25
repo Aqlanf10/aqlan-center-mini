@@ -10,6 +10,7 @@ import { looksLikeBrokenEncoding, parseCsv } from "@/lib/patient-import";
 import { clinicDateString } from "@/lib/schedule";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +37,12 @@ export async function POST(request: Request) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   if (!isAdmin(session.role)) return NextResponse.json({ message: "استيراد النظام القديم للمدير وحده." }, { status: 403 });
+  if (!(await hasLiveStaffRolePermission(session, "canAddPatient"))) {
+    return staffRolePermissionDenied(session.role, "canAddPatient");
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
+  }
 
   let body: Record<string, unknown>;
   try {

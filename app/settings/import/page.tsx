@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { formatMoney, type Currency } from "@/lib/money";
 import { browserInflateRaw, readFirstSheet, rowsToCsv } from "@/lib/xlsx-reader";
 import { LegacyImportSection } from "@/components/LegacyImportSection";
+import { useSession } from "@/components/SessionProvider";
 
 /**
  * (P1-5) استيراد مرضى المركز القديم من ملف Excel.
@@ -86,6 +87,12 @@ async function readJson(response: Response): Promise<Record<string, unknown>> {
 }
 
 export default function PatientImportPage() {
+  const session = useSession();
+  const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
+  const canAccess =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canEditOperationalSettings !== false);
+
   const [fileName, setFileName] = useState("");
   const [csv, setCsv] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -156,6 +163,31 @@ export default function PatientImportPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!canAccess) {
+    return (
+      <main className="mx-auto max-w-3xl p-4 pb-16" dir="rtl">
+        <section
+          data-testid="settings-subpage-denied"
+          role="alert"
+          className="mt-8 rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm"
+        >
+          <h1 className="text-base font-black text-navy-950">غير مصرح بالوصول إلى استيراد المرضى</h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            هذه الشاشة محصورة بحساب الإدارة المصرح له بتعديل الإعدادات التشغيلية فقط.
+          </p>
+          <div className="mt-4">
+            <a
+              href="/settings"
+              className="inline-flex items-center rounded-xl bg-navy-950 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+            >
+              العودة إلى الإعدادات
+            </a>
+          </div>
+        </section>
+      </main>
+    );
   }
 
   return (

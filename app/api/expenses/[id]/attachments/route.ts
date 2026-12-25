@@ -56,6 +56,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await requireSession();
   if (!session) return denied();
   if (!canReadExpenseVoucher(session) || !canHandleMoney(session.role) || (session.role === "cashier" && !session.financeAccess?.createExpenses)) return forbidden();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canCreateExpenses"))) {
+    return staffRolePermissionDenied(session.role, "canCreateExpenses");
+  }
   const expenseId = await expenseIdFrom(context);
   if (!expenseId) return NextResponse.json({ message: "رقم السند غير صالح." }, { status: 400 });
 

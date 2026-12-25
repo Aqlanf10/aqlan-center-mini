@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
 import { Icon } from "@/components/Icon";
+import { useSession } from "@/components/SessionProvider";
 
 interface ReadinessCheck {
   id: string;
@@ -28,6 +29,12 @@ interface ReadinessData {
 }
 
 export default function ReadinessPage() {
+  const session = useSession();
+  const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
+  const canAccess =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canViewSettings !== false);
+
   const [data, setData] = useState<ReadinessData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -48,8 +55,37 @@ export default function ReadinessPage() {
   }, []);
 
   useEffect(() => {
+    if (!canAccess) {
+      setLoading(false);
+      return;
+    }
     void load();
-  }, [load]);
+  }, [canAccess, load]);
+
+  if (!canAccess) {
+    return (
+      <main className="mx-auto max-w-3xl p-4 pb-16" dir="rtl">
+        <section
+          data-testid="settings-subpage-denied"
+          role="alert"
+          className="mt-8 rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm"
+        >
+          <h1 className="text-base font-black text-navy-950">غير مصرح بالوصول إلى جاهزية الإطلاق</h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            هذه الشاشة محصورة بحساب الإدارة المصرح له فقط. عند الحاجة يرجى مراجعة مالك النظام.
+          </p>
+          <div className="mt-4">
+            <Link
+              href="/settings"
+              className="inline-flex items-center rounded-xl bg-navy-950 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+            >
+              العودة إلى الإعدادات
+            </Link>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   const CATEGORY_NAMES: Record<string, { label: string; icon: string }> = {
     clinic: { label: "هوية وبيانات المركز", icon: "🏥" },

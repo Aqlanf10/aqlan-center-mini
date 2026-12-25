@@ -19,25 +19,51 @@ interface StandardAccount {
 
 const EMPTY_CATEGORIES: ExpenseCategoryDTO[] = [];
 
-const SETTINGS_LINKS = [
-  { href: "/settings", label: "عام" },
-  { href: "/settings/finance-expenses", label: "بنود المصروفات والميزانيات", current: true },
-  { href: "/settings/laboratories", label: "المختبرات" },
-  { href: "/settings/lab-services", label: "دليل الخدمات" },
-  { href: "/settings/lab-pricing", label: "جدول التسعير" },
-  { href: "/settings/users", label: "المستخدمون والصلاحيات" },
-  { href: "/settings/audit", label: "سجل التدقيق" },
-  { href: "/settings/export", label: "النسخ والتصدير" },
-  { href: "/settings/ai", label: "الذكاء الاصطناعي" },
-];
-
 export function ExpenseCategoriesManager({
   headerMode = "finance",
 }: {
   headerMode?: "finance" | "settings";
 }) {
   const session = useSession();
-  const readOnly = session?.role === "accountant";
+  const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
+  const isAdminUser = session?.role === "admin";
+  const canEditFinanceSettings =
+    isAdminUser &&
+    (isVerifiedOwner || session?.effectivePermissions?.canEditFinanceSettings !== false);
+  const canViewAdminSettings =
+    isAdminUser &&
+    (isVerifiedOwner || session?.effectivePermissions?.canViewSettings !== false);
+  const readOnly = !canEditFinanceSettings;
+
+  const settingsHeaderLinks = useMemo(() => {
+    if (!canViewAdminSettings) return [];
+    const canManageLabDirectory =
+      isVerifiedOwner || session?.effectivePermissions?.canManageLabDirectory !== false;
+    const canManageLabServices =
+      isVerifiedOwner || session?.effectivePermissions?.canManageLabServices !== false;
+    const canManageLabPricing =
+      isVerifiedOwner || session?.effectivePermissions?.canManageLabPricing !== false;
+    const canManageUsers =
+      isVerifiedOwner || session?.effectivePermissions?.canManageUsers !== false;
+    const canViewAudit =
+      isVerifiedOwner || session?.effectivePermissions?.canViewAudit !== false;
+    const canExportData =
+      isVerifiedOwner || session?.effectivePermissions?.canExportData !== false;
+    const canEditOperational =
+      isVerifiedOwner || session?.effectivePermissions?.canEditOperationalSettings !== false;
+    return [
+      { href: "/settings", label: "عام" },
+      { href: "/settings/finance-expenses", label: "بنود المصروفات والميزانيات", current: true },
+      ...(canManageLabDirectory ? [{ href: "/settings/laboratories", label: "المختبرات" }] : []),
+      ...(canManageLabServices ? [{ href: "/settings/lab-services", label: "دليل الخدمات" }] : []),
+      ...(canManageLabPricing ? [{ href: "/settings/lab-pricing", label: "جدول التسعير" }] : []),
+      ...(canManageUsers ? [{ href: "/settings/users", label: "المستخدمون والصلاحيات" }] : []),
+      ...(canViewAudit ? [{ href: "/settings/audit", label: "سجل التدقيق" }] : []),
+      ...(canExportData ? [{ href: "/settings/export", label: "النسخ والتصدير" }] : []),
+      ...(canEditOperational ? [{ href: "/settings/ai", label: "الذكاء الاصطناعي" }] : []),
+    ];
+  }, [canViewAdminSettings, isVerifiedOwner, session]);
+
   const [loaded, setLoaded] = useState<{ requestKey: string; data: ExpenseCategoriesResponse } | null>(null);
   const loadController = useRef<AbortController | null>(null);
   const loadRevision = useRef(0);
@@ -84,8 +110,16 @@ export function ExpenseCategoriesManager({
   const [syncingAccounting, setSyncingAccounting] = useState(false);
 
   const hasPendingChanges = Object.keys(draftEdits).length > 0;
-  const requestKey = JSON.stringify([selectedMonth, includeInactive, session?.username, session?.role,
-    session?.permissions?.canViewExpenses, session?.permissions?.financeAccess?.viewReports]);
+  const requestKey = JSON.stringify([
+    selectedMonth,
+    includeInactive,
+    session?.username,
+    session?.role,
+    session?.permissions?.canViewExpenses,
+    session?.permissions?.financeAccess?.viewReports,
+    session?.effectivePermissions?.canViewExpenses,
+    session?.effectivePermissions?.canEditFinanceSettings,
+  ]);
   // A changed period or session must never render the previous financial payload,
   // even before the effect for its new request starts.
   const feed = loaded?.requestKey === requestKey ? loaded.data : null;
@@ -322,7 +356,7 @@ export function ExpenseCategoriesManager({
     return (
       <main className="mx-auto max-w-7xl p-4 sm:p-6 pb-28 text-slate-900" dir="rtl">
         <PageHeader title="دليل بنود المصروفات" subtitle="البنود والربط المحاسبي للاستخدام اليومي"
-          links={headerMode === "settings" ? SETTINGS_LINKS : financeLinks("/finance/expense-categories")} />
+          links={headerMode === "settings" ? settingsHeaderLinks : financeLinks("/finance/expense-categories")} />
         {loading && <p role="status" className="mt-4 text-sm text-slate-600">جاري تحميل بنود المصروفات...</p>}
         {error && <p role="alert" className="mt-4 text-sm text-rose-700">{error}</p>}
         {!loading && <button type="button" onClick={() => void loadData()}
@@ -348,7 +382,7 @@ export function ExpenseCategoriesManager({
       <PageHeader
         title="إعدادات الربط المحاسبي لبنود المصروفات"
         subtitle="ربط كل بند من بنود المصروفات (كالكهرباء، الصيانة، الإيجار) بحسابه المقابل في دليل الحسابات لضمان الترحيل التلقائي للقيود المالية"
-        links={headerMode === "settings" ? SETTINGS_LINKS : financeLinks("/finance/expense-categories")}
+        links={headerMode === "settings" ? settingsHeaderLinks : financeLinks("/finance/expense-categories")}
       />
 
       {/* Action Toolbar & Month Selector */}

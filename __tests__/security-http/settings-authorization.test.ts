@@ -33,9 +33,9 @@ describe("تفويض الإعدادات في الخادم", () => {
     expect(write.status).toBe(401);
   });
 
-  it("الاستقبال تقرأ ولا تكتب — ولو أرسلت الطلب مباشرةً", async () => {
+  it("الاستقبال الافتراضي لا يقرأ الإعدادات ولا يكتبها — ولو أرسل الطلب مباشرةً", async () => {
     const read = await authedGet("/api/settings", h.sessions.reception);
-    expect(read.status).toBe(200);
+    expect(read.status).toBe(403);
     const write = await patch(h.sessions.reception, { "clinic.name": "اسمٌ جديد" });
     expect(write.status).toBe(403);
   });

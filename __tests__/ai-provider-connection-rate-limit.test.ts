@@ -2,11 +2,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   session: vi.fn(),
+  hasPermission: vi.fn(),
   limit: vi.fn(),
   probe: vi.fn(),
 }));
 
 vi.mock("@/lib/session", () => ({ requireSession: mocks.session }));
+vi.mock("@/lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: mocks.hasPermission,
+  staffRolePermissionDenied: () =>
+    new Response(JSON.stringify({ message: "صلاحية غير ممنوحة." }), {
+      status: 403,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    }),
+}));
 vi.mock("@/lib/security-rate-limit", () => ({ consumeSecurityLimit: mocks.limit }));
 vi.mock("@/lib/ai-providers/registry", () => ({ testAiProviderConnection: mocks.probe }));
 
@@ -25,6 +34,7 @@ describe("AI provider probe rate-limit boundary (synthetic only)", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.session.mockResolvedValue({ userId: 1, username: "synthetic-admin", role: "admin" });
+    mocks.hasPermission.mockResolvedValue(true);
     mocks.limit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     mocks.probe.mockResolvedValue({ ok: true, message: "Synthetic", latencyMs: 1 });
   });
@@ -106,6 +116,14 @@ describe("AI provider probe rate-limit boundary (synthetic only)", () => {
 
   it("rejects an unauthorized actor before consuming quota or invoking a provider", async () => {
     mocks.session.mockResolvedValue({ userId: 2, username: "synthetic-doctor", role: "doctor" });
+    const response = await POST(request(), context());
+    expect(response.status).toBe(403);
+    expect(mocks.limit).not.toHaveBeenCalled();
+    expect(mocks.probe).not.toHaveBeenCalled();
+  });
+
+  it("rejects a restricted admin without canEditOperationalSettings before consuming quota", async () => {
+    mocks.hasPermission.mockResolvedValue(false);
     const response = await POST(request(), context());
     expect(response.status).toBe(403);
     expect(mocks.limit).not.toHaveBeenCalled();

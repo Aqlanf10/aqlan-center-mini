@@ -7,6 +7,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canManageStaff } from "@/lib/hr";
 import {
   listLeaveBalances,
@@ -24,6 +25,13 @@ export async function GET(request: Request) {
   if (!session) return denied();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canManageHrAttendance"))) {
     return receptionPermissionDenied("canManageHrAttendance");
+  }
+  if (
+    session.role === "admin" &&
+    !(await hasLiveStaffRolePermission(session, "canManageHrAttendance")) &&
+    !(await hasLiveStaffRolePermission(session, "canViewHrDirectory"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canManageHrAttendance");
   }
 
   const url = new URL(request.url);
@@ -49,6 +57,12 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!canManageStaff(session.role)) {
     return NextResponse.json({ message: "تعديل أرصدة الإجازات للمدير وحده." }, { status: 403 });
+  }
+  if (
+    !(await hasLiveStaffRolePermission(session, "canApproveHrLeaves")) &&
+    !(await hasLiveStaffRolePermission(session, "canManageHrStaff"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canApproveHrLeaves");
   }
 
   let body: unknown;

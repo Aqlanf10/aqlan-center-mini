@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { patientDebtReport } from "@/lib/db";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
+import { financeAccessFor } from "@/lib/finance-permissions";
 import { canViewMoney } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +19,15 @@ export async function GET() {
   }
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) {
     return receptionPermissionDenied("canViewPatientPayments");
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatientPayments"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatientPayments");
+  }
+  if (
+    (session.role === "cashier" || session.role === "accountant") &&
+    !financeAccessFor(session.role, session.financeAccess).viewPatientLedger
+  ) {
+    return NextResponse.json({ message: "غير مصرّح لك بالاطلاع على مديونية المرضى." }, { status: 403 });
   }
 
   try {

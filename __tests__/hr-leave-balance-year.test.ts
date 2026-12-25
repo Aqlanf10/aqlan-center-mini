@@ -2,6 +2,10 @@ import { afterEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ list: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []), adjust: vi.fn<(...args: unknown[]) => Promise<object>>(async () => ({})) }));
 vi.mock("../lib/session", () => ({ requireSession: async () => ({ username: "synthetic-admin", role: "admin" }) }));
 vi.mock("../lib/hr", () => ({ canManageStaff: () => true }));
+vi.mock("../lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: async () => true,
+  staffRolePermissionDenied: () => new Response(null, { status: 403 }),
+}));
 vi.mock("../lib/hr-identity-preview", () => ({ IdentityPreviewError: class extends Error {} }));
 vi.mock("../lib/hr-contracts-attendance", () => ({ listLeaveBalances: mocks.list, adjustLeaveBalance: mocks.adjust, HrWorkforceMutationError: class extends Error {} }));
 import { GET, POST } from "../app/api/hr/leaves/balances/route";

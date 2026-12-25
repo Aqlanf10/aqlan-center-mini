@@ -3,6 +3,7 @@ import { findUserByUsername, issuedCostForPatient } from "@/lib/db";
 import { canAccessPatient } from "@/lib/patient-access";
 import { canDoctorViewCostPrices } from "@/lib/doctor-permissions";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -47,6 +48,9 @@ export async function GET(request: Request) {
 
   /* أعداد الصرف والتواريخ للتشغيل؛ رقم التكلفة للتحليل المالي المصرّح به. */
   let maskCost = session.role === "reception";
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewInventoryValue"))) {
+    maskCost = true;
+  }
   if (session.role === "doctor") {
     const user = await findUserByUsername(session.username).catch(() => null);
     if (!canDoctorViewCostPrices(user?.permissions, session.role)) maskCost = true;

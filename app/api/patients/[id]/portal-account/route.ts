@@ -16,6 +16,7 @@ import { isPlausibleHost, normalizeOrigin, trustedOriginsFromEnv } from "@/lib/o
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { consumeSecurityLimit } from "@/lib/security-rate-limit";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -70,6 +71,9 @@ export async function GET(
       { status: 403 },
     );
   }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatients");
+  }
   const { id } = await context.params;
   const patientId = Number(id);
   if (!Number.isInteger(patientId) || patientId <= 0) {
@@ -119,6 +123,9 @@ export async function POST(
       { message: "إدارة بوابة المريض مخصّصة للإدارة والاستقبال والأطباء المخوّلين." },
       { status: 403 },
     );
+  }
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canEditPatient"))) {
+    return staffRolePermissionDenied(session.role, "canEditPatient");
   }
   const staffAccess = await getPortalStaffAccess(session.userId, session);
   if (!staffAccess || !staffAccess.isActive) {

@@ -426,7 +426,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "inventory",
     labelAr: "عرض أصناف المخزون والتنبيهات",
     descriptionAr: "الاطلاع على رصيد المواد السنية وتنبيهات الحد الأدنى (بلا قيمة مالية للمخزون).",
-    defaultGranted: true,
+    defaultGranted: false,
     serverRoutes: ["GET /api/inventory", "GET /api/inventory/[id]"],
   },
   {
@@ -435,7 +435,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "inventory",
     labelAr: "إضافة وتعديل أصناف المخزون",
     descriptionAr: "تعريف بنود مخزون جديدة وتعديل الاسم والوحدة وحد الطلب.",
-    defaultGranted: true,
+    defaultGranted: false,
     prerequisites: ["canViewInventory"],
     serverRoutes: ["POST /api/inventory", "PATCH /api/inventory/[id]"],
   },
@@ -445,7 +445,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "inventory",
     labelAr: "تسجيل حركات المخزون واستهلاك المواد",
     descriptionAr: "تسجيل إدخال وصرف المواد وطلبات الشراء المسموحة للاستقبال.",
-    defaultGranted: true,
+    defaultGranted: false,
     prerequisites: ["canViewInventory"],
     serverRoutes: ["POST /api/inventory/[id]/movements", "GET/POST /api/inventory/procurement"],
   },
@@ -457,7 +457,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "hr",
     labelAr: "عرض دليل الطاقم وجداول الدوام",
     descriptionAr: "عرض قائمة الموظفين للإسناد وجداول الدوام دون رواتب أو عقود.",
-    defaultGranted: true,
+    defaultGranted: false,
     serverRoutes: ["GET /api/hr/directory", "GET /api/hr/schedules", "GET /api/hr/schedules/[id]"],
   },
   {
@@ -466,7 +466,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "hr",
     labelAr: "تسجيل الحضور والانصراف والإجازات",
     descriptionAr: "تسجيل بصمة الحضور والانصراف وإدخال طلبات الإجازات وعرضها.",
-    defaultGranted: true,
+    defaultGranted: false,
     serverRoutes: ["GET/POST /api/hr/attendance", "GET/POST /api/hr/leaves", "GET /api/hr/leaves/[id]", "GET /api/hr/leaves/balances"],
   },
 
@@ -477,7 +477,7 @@ export const RECEPTION_PERMISSION_SPECS: readonly ReceptionPermissionSpec[] = Ob
     moduleId: "settings",
     labelAr: "عرض إعدادات العيادة الأساسية",
     descriptionAr: "قراءة إعدادات المركز وساعات العمل (دون صلاحية تعديل الإعدادات).",
-    defaultGranted: true,
+    defaultGranted: false,
     serverRoutes: ["GET /api/settings"],
   },
   {

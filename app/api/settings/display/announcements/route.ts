@@ -9,6 +9,8 @@ import {
 } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { validateAnnouncementInput } from "@/lib/waiting-room";
 
 export const dynamic = "force-dynamic";
@@ -19,13 +21,35 @@ const denied = () =>
 /**
  * إعلانات شاشة الصالة — القائمة والإضافة.
  *
- * القراءة لكل من يملك جلسة (الشاشة تحرّكها الإدارة والاستقبال معًا في عيادةٍ
- * صغيرة)، والكتابة للمدير وحده: الإعلان كلمةٌ تُقال لكل من في الصالة، وليس
- * لكل من يعرف كلمة السر أن يقولها. نفس حدود إعدادات النظام كلها.
+ * القراءة لمن يملك صلاحية الإعدادات أو الزيارات، والكتابة للمدير وحده:
+ * الإعلان كلمةٌ تُقال لكل من في الصالة، وليس لكل من يعرف كلمة السر أن يقولها.
  */
 export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
+  if (session.role === "admin") {
+    if (!(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+      return staffRolePermissionDenied(session.role, "canViewSettings");
+    }
+  } else if (session.role === "reception") {
+    const [canViewVisits, canViewSettings] = await Promise.all([
+      hasLiveReceptionPermission(session, "canViewVisits"),
+      hasLiveReceptionPermission(session, "canViewSettings"),
+    ]);
+    if (!canViewVisits && !canViewSettings) {
+      return receptionPermissionDenied("canViewVisits");
+    }
+  } else if (session.role === "doctor" || session.role === "assistant") {
+    const [canViewVisits, canViewSettings] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewVisits"),
+      hasLiveStaffRolePermission(session, "canViewSettings"),
+    ]);
+    if (!canViewVisits && !canViewSettings) {
+      return staffRolePermissionDenied(session.role, "canViewVisits");
+    }
+  } else {
+    return NextResponse.json({ message: "إعلانات شاشة الصالة للإدارة والصالة فقط." }, { status: 403 });
+  }
 
   try {
     // أول فتحٍ للإعدادات بعد النشر يُرحِّل الخانة القديمة إن بقيت — والقارئ
@@ -44,6 +68,9 @@ export async function POST(request: Request) {
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إدارة إعلانات الشاشة للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
   }
 
   let body: unknown;

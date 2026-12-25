@@ -9,6 +9,7 @@ import { PrintHeader, PrintFooter } from "@/components/PrintHeader";
 import { PrintButton } from "@/components/PrintButton";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 import { statementAgreements, statementAgreementsRequireReview } from "@/lib/statement-lines";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +30,7 @@ export default async function FamilyStatementPage({ params }: { params: Promise<
   const session = await requireSession();
   if (!session) notFound();
   if (session.role === "reception" && !(await hasLiveReceptionPermission(session, "canViewPatientPayments"))) notFound();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatientPayments"))) notFound();
   const { id: rawId } = await params;
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) notFound();

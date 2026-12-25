@@ -224,6 +224,7 @@ export function SessionProvider({ value, children }: {
     }
 
     if (value) {
+      sessionEpochRef.current += 1;
       setSessionState(value);
       setReady(true);
       return;
@@ -231,11 +232,12 @@ export function SessionProvider({ value, children }: {
 
     /* الاستعادة بعد التحديث من الخادم حصراً — /api/auth/me يعتمد كوكي
        HttpOnly ولا يُصدَّق أي شيء كتبه العميل في تخزينه المحلي. */
+    const epoch = ++sessionEpochRef.current;
     let cancelled = false;
     (async () => {
       try {
         const response = await fetch("/api/auth/me", { headers: { Accept: "application/json" } });
-        if (cancelled) return;
+        if (cancelled || epoch !== sessionEpochRef.current) return;
         if (response.ok) {
           const me = (await response.json()) as {
             username?: string;
@@ -247,6 +249,7 @@ export function SessionProvider({ value, children }: {
             effectivePermissions?: Record<string, boolean> | null;
             moduleVisibility?: Partial<Record<ModuleVisibilityKey, boolean>> | null;
           };
+          if (cancelled || epoch !== sessionEpochRef.current) return;
           if (me?.username && me?.role) {
             setSessionState({
               username: me.username,
@@ -265,7 +268,7 @@ export function SessionProvider({ value, children }: {
           setSessionState(null);
         }
       } catch {
-        if (!cancelled) setSessionState(null);
+        if (!cancelled && epoch === sessionEpochRef.current) setSessionState(null);
       } finally {
         if (!cancelled) setReady(true);
       }

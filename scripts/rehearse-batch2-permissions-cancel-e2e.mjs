@@ -1199,31 +1199,34 @@ async function main() {
         const invManage = aqlanPage.getByRole("checkbox", { name: "إضافة وتعديل أصناف المخزون", exact: true });
         const invMove = aqlanPage.getByRole("checkbox", { name: "تسجيل حركات المخزون واستهلاك المواد", exact: true });
         await invView.waitFor({ state: "visible" });
-        assert(await invView.isChecked(), "Peer starts with opt-out inventory view");
-        await invView.uncheck();
+        assert(!(await invView.isChecked()) && !(await invManage.isChecked()) && !(await invMove.isChecked()),
+          "Peer starts with opt-in inventory administrative permissions unchecked by default");
+        assert((await api(peerCookie, "/api/inventory")).status === 403 &&
+          (await api(deskCookie, "/api/inventory")).status === 403,
+        "Both receptionists start denied /api/inventory by default");
+        await invManage.check();
         await aqlanPage.getByText(/توجد صلاحيات تتطلب متطلبًا مسبقًا قبل الحفظ/).waitFor({ state: "visible" });
-        await aqlanPage.getByLabel("سبب التغيير").fill("سحب صلاحيات المخزون بعد استيفاء المتطلبات");
+        await aqlanPage.getByLabel("سبب التغيير").fill("منح صلاحيات المخزون بعد استيفاء المتطلبات");
         assert(await aqlanPage.getByRole("button", { name: "حفظ الأذونات", exact: true }).isDisabled(),
           "Save button stays disabled while dependent permissions lack prerequisite");
-        await invManage.uncheck();
-        await invMove.uncheck();
+        await invView.check();
         const [invSaved] = await Promise.all([
           aqlanPage.waitForResponse((response) => new URL(response.url()).pathname === peerPath &&
             response.request().method() === "PATCH"),
           aqlanPage.getByRole("button", { name: "حفظ الأذونات", exact: true }).click(),
         ]);
-        assert(invSaved.status() === 200, "Verified owner saved multi-module Reception revocation");
+        assert(invSaved.status() === 200, "Verified owner saved multi-module Reception explicit inventory grant");
         await aqlanPage.getByText("حُفظت الأذونات وسُجّل التغيير.", { exact: true }).waitFor();
         await aqlanPage.reload();
         await aqlanPage.getByLabel("اختر الموظف").fill(peerUsername);
         await aqlanPage.getByRole("button", { name: new RegExp(peerName) }).click();
-        assert(!(await aqlanPage.getByRole("checkbox", { name: "عرض أصناف المخزون والتنبيهات", exact: true }).isChecked()),
-          "Revoked inventory view persists across full reload");
-        assert((await api(peerCookie, "/api/inventory")).status === 403 &&
-          (await api(deskCookie, "/api/inventory")).status === 200 &&
+        assert(await aqlanPage.getByRole("checkbox", { name: "عرض أصناف المخزون والتنبيهات", exact: true }).isChecked(),
+          "Explicit inventory grant persists across full reload");
+        assert((await api(peerCookie, "/api/inventory")).status === 200 &&
+          (await api(deskCookie, "/api/inventory")).status === 403 &&
           (await api(peerCookie, "/api/patients")).status === 200,
-        "Same peer session immediately denied /api/inventory while peer receptionist and patients route keep working");
-        console.log("✓ Central reception 30-key parity: search, prerequisite guard, multi-module revoke, reload persistence, live enforcement");
+        "Granted peer immediately allowed /api/inventory while peer receptionist stays denied (403) and patients route keeps working");
+        console.log("✓ Central reception 31-key parity: opt-in admin defaults, search, prerequisite guard, explicit grant, reload persistence, live peer isolation");
 
         // Verified-Owner UI parity proof for non-owner admin via RolePermissionsEditor
         const scopedAdminUser = `b2.admin.${suffix}`;

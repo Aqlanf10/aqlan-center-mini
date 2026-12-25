@@ -201,7 +201,7 @@ export function isModulePermittedForStaff(moduleKey: ModuleVisibilityKey, ctx: N
     case "lab":
       return effectiveFlag(ctx, "canViewLabOrders", true);
     case "inventory":
-      return effectiveFlag(ctx, "canViewInventory", true);
+      return effectiveFlag(ctx, "canViewInventory", role !== "reception");
     case "waiting_list":
       return effectiveFlag(ctx, "canViewVisits", true) || effectiveFlag(ctx, "canViewAppointments", true);
     case "recall":
@@ -231,14 +231,14 @@ export function isModulePermittedForStaff(moduleKey: ModuleVisibilityKey, ctx: N
       }
       if (role === "reception") {
         return (
-          effectiveFlag(ctx, "canViewHrDirectory", true) ||
-          effectiveFlag(ctx, "canManageHrAttendance", true)
+          effectiveFlag(ctx, "canViewHrDirectory", role !== "reception") ||
+          effectiveFlag(ctx, "canManageHrAttendance", role !== "reception")
         );
       }
       return true;
     case "settings":
       if (!roleCan(role, "settings.view")) return false;
-      return effectiveFlag(ctx, "canViewSettings", true);
+      return effectiveFlag(ctx, "canViewSettings", role !== "reception");
     default:
       return false;
   }

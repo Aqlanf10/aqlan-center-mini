@@ -4,6 +4,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getAiSettings, saveAiSettings, toAiSettingsView, validateAiInput, isAiProvider } from "@/lib/ai";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,9 @@ export async function GET() {
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إعدادات الذكاء الاصطناعي للمدير وحده." }, { status: 403 });
   }
+  if (!(await hasLiveStaffRolePermission(session, "canViewSettings"))) {
+    return staffRolePermissionDenied(session.role, "canViewSettings");
+  }
   try {
     return NextResponse.json(toAiSettingsView(await getAiSettings()));
   } catch {
@@ -34,6 +38,9 @@ export async function PUT(request: Request) {
   if (!session) return denied();
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "إعدادات الذكاء الاصطناعي للمدير وحده." }, { status: 403 });
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditOperationalSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditOperationalSettings");
   }
 
   let body: unknown;

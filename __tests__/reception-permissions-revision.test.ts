@@ -27,12 +27,21 @@ describe("reception grant revision contract", () => {
     expect(receptionPermissionsView({ ...row, permissions: "{broken" })).toBeNull();
   });
 
-  it("exposes all 31 server-backed keys with zero-drift defaults and refuses missing prerequisites without auto-granting", () => {
+  it("exposes all 31 server-backed keys with operational vs administrative defaults and refuses missing prerequisites without auto-granting", () => {
     const viewNull = receptionPermissionsView({ id: 5, role: "reception", is_active: true, permissions: null })!;
     expect(Object.keys(viewNull.grants)).toHaveLength(31);
-    // Opt-out defaults stay true, opt-in sensitive/legacy keys stay false
+    // Operational front-desk defaults stay true; opt-in & administrative keys default to false
     expect(viewNull.grants.canViewPatients).toBe(true);
-    expect(viewNull.grants.canViewInventory).toBe(true);
+    expect(viewNull.grants.canCreateAppointments).toBe(true);
+    expect(viewNull.grants.canViewLabOrders).toBe(true);
+    expect(viewNull.grants.canOperateShift).toBe(true);
+    expect(viewNull.grants.canViewOperationalReports).toBe(true);
+    expect(viewNull.grants.canViewInventory).toBe(false);
+    expect(viewNull.grants.canManageInventory).toBe(false);
+    expect(viewNull.grants.canRecordInventoryMovements).toBe(false);
+    expect(viewNull.grants.canViewHrDirectory).toBe(false);
+    expect(viewNull.grants.canManageHrAttendance).toBe(false);
+    expect(viewNull.grants.canViewSettings).toBe(false);
     expect(viewNull.grants.canEditPatient).toBe(false);
     expect(viewNull.grants.canEditPatientName).toBe(false);
     expect(viewNull.grants.canCollectPayments).toBe(false);
@@ -40,6 +49,26 @@ describe("reception grant revision contract", () => {
     expect(viewNull.grants.canCancelMistakenInvoices).toBe(false);
     expect(viewNull.grants.canOverrideCapacity).toBe(false);
     expect(viewNull.grants.canUseAiChat).toBe(false);
+
+    // Granting canManageInventory without its canViewInventory prerequisite is rejected explicitly
+    const missingInvDep = applyReceptionGrantPatch(row, receptionPermissionsView(row)!.revision, {
+      canManageInventory: true,
+    });
+    expect(missingInvDep.kind).toBe("missing_prerequisites");
+    if (missingInvDep.kind === "missing_prerequisites") {
+      expect(missingInvDep.missingPrerequisites.some((item) => item.key === "canManageInventory")).toBe(true);
+    }
+
+    // Granting both canViewInventory and canManageInventory succeeds cleanly
+    const validInvGrant = applyReceptionGrantPatch(row, receptionPermissionsView(row)!.revision, {
+      canViewInventory: true,
+      canManageInventory: true,
+    });
+    expect(validInvGrant.kind).toBe("changed");
+    if (validInvGrant.kind === "changed") {
+      expect(validInvGrant.granted).toEqual(["canViewInventory", "canManageInventory"]);
+      expect(validInvGrant.revoked).toEqual([]);
+    }
 
     // Revoking canViewInvoices while canCreateInvoices remains true is rejected explicitly
     const depCheck = applyReceptionGrantPatch(row, receptionPermissionsView(row)!.revision, { canViewInvoices: false });

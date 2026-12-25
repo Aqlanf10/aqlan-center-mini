@@ -4,6 +4,8 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { createProviderBlock, listProviderBlocks } from "@/lib/db";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +22,17 @@ export async function GET(request: Request) {
   const session = await requireSession();
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
+  }
+  if (session.role === "reception") {
+    if (!(await hasLiveReceptionPermission(session, "canViewAppointments"))) {
+      return receptionPermissionDenied("canViewAppointments");
+    }
+  } else if (session.role === "admin") {
+    if (!(await hasLiveStaffRolePermission(session, "canViewAppointments"))) {
+      return staffRolePermissionDenied(session.role, "canViewAppointments");
+    }
+  } else if (session.role !== "doctor") {
+    return NextResponse.json({ message: "جدول حجب الأطباء لحجز المواعيد فقط." }, { status: 403 });
   }
   const params = new URL(request.url).searchParams;
   const providerId = Number(params.get("providerId"));
@@ -45,6 +58,13 @@ export async function POST(request: Request) {
   /* حجبُ طبيبٍ يُغلق ساعاتٍ على مرضى — قرارُ إدارةٍ لا قرارُ من يجلس على الاستقبال. */
   if (!isAdmin(session.role)) {
     return NextResponse.json({ message: "حجب أوقات الأطباء للمدير وحده." }, { status: 403 });
+  }
+  const [canEditAppointments, canEditOperationalSettings] = await Promise.all([
+    hasLiveStaffRolePermission(session, "canEditAppointments"),
+    hasLiveStaffRolePermission(session, "canEditOperationalSettings"),
+  ]);
+  if (!canEditAppointments && !canEditOperationalSettings) {
+    return staffRolePermissionDenied(session.role, "canEditAppointments");
   }
 
   let body: Record<string, unknown>;

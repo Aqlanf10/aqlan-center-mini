@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/Icon";
 import { PageHeader } from "@/components/PageHeader";
+import { useSession } from "@/components/SessionProvider";
 import {
   MAX_BUFFER,
   MAX_DURATION,
@@ -687,6 +688,12 @@ export function ServiceFormFields({ form, mode, onChange }: {
 /* ── الشاشة ───────────────────────────────────────────────────────────────── */
 
 export default function AppointmentServicesPage() {
+  const session = useSession();
+  const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
+  const canAccess =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canEditOperationalSettings !== false);
+
   const [services, setServices] = useState<AppointmentService[] | null>(null);
   const [chairs, setChairs] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -711,7 +718,10 @@ export default function AppointmentServicesPage() {
     setChairs(result.chairs);
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!canAccess) return;
+    void load();
+  }, [canAccess, load]);
 
   const shown = useMemo(
     () => visibleServices(services ?? [], {
@@ -756,6 +766,31 @@ export default function AppointmentServicesPage() {
       ? `فُعِّلت «${result.service.nameAr}» — تُحجز من جديد.`
       : `عُطِّلت «${result.service.nameAr}» — لا حجزَ جديدًا بها، ومواعيدها القديمة كما هي.`);
   };
+
+  if (!canAccess) {
+    return (
+      <main className="mx-auto max-w-3xl p-4 pb-16" dir="rtl">
+        <section
+          data-testid="settings-subpage-denied"
+          role="alert"
+          className="mt-8 rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm"
+        >
+          <h1 className="text-base font-black text-navy-950">غير مصرح بالوصول إلى خدمات المواعيد</h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            هذه الشاشة محصورة بحساب الإدارة المصرح له بتعديل الإعدادات التشغيلية فقط.
+          </p>
+          <div className="mt-4">
+            <a
+              href="/settings"
+              className="inline-flex items-center rounded-xl bg-navy-950 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+            >
+              العودة إلى الإعدادات
+            </a>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main dir="rtl" className="mx-auto max-w-4xl p-4 pb-16">

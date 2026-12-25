@@ -8,6 +8,7 @@ import { SERVICE_AUDIT_FIELDS, auditSnapshot } from "@/lib/audit-diff";
 import { parseAmount, CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { canHandleMoney, canViewMoney, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { readForeignPrices } from "@/lib/service-foreign-prices";
 import { catalogPricesByCurrency, foreignRatesFromSettings } from "@/lib/service-pricing";
@@ -34,6 +35,40 @@ export async function GET(request: Request) {
     return NextResponse.json({ message: "الصندوق والفواتير للإدارة والاستقبال." }, { status: 403 });
   }
   const includeInactive = new URL(request.url).searchParams.get("all") === "1";
+  if (includeInactive) {
+    if (!isAdmin(session.role)) {
+      return NextResponse.json({ message: "عرض الخدمات المعطَّلة للمدير وحده." }, { status: 403 });
+    }
+    const [canViewSettings, canEditFinanceSettings] = await Promise.all([
+      hasLiveStaffRolePermission(session, "canViewSettings"),
+      hasLiveStaffRolePermission(session, "canEditFinanceSettings"),
+    ]);
+    if (!canViewSettings && !canEditFinanceSettings) {
+      return staffRolePermissionDenied(session.role, "canViewSettings");
+    }
+  } else if (session.role === "reception") {
+    const [canViewInvoices, canViewPatientPayments, canViewPlans, canViewSettings] = await Promise.all([
+      hasLiveReceptionPermission(session, "canViewInvoices"),
+      hasLiveReceptionPermission(session, "canViewPatientPayments"),
+      hasLiveReceptionPermission(session, "canViewPlans"),
+      hasLiveReceptionPermission(session, "canViewSettings"),
+    ]);
+    if (!canViewInvoices && !canViewPatientPayments && !canViewPlans && !canViewSettings) {
+      return receptionPermissionDenied("canViewInvoices");
+    }
+  } else if (session.role === "admin") {
+    const [canViewInvoices, canViewPatientPayments, canViewPlans, canViewSettings, canEditFinanceSettings] =
+      await Promise.all([
+        hasLiveStaffRolePermission(session, "canViewInvoices"),
+        hasLiveStaffRolePermission(session, "canViewPatientPayments"),
+        hasLiveStaffRolePermission(session, "canViewPlans"),
+        hasLiveStaffRolePermission(session, "canViewSettings"),
+        hasLiveStaffRolePermission(session, "canEditFinanceSettings"),
+      ]);
+    if (!canViewInvoices && !canViewPatientPayments && !canViewPlans && !canViewSettings && !canEditFinanceSettings) {
+      return staffRolePermissionDenied(session.role, "canViewInvoices");
+    }
+  }
   try {
     const [services, settings, invoiceSettings] = await Promise.all([listServices(includeInactive), getSettings(), canHandleMoney(session.role) ? invoicePricingSettings() : Promise.resolve(null)]);
     // (DAY1) سعر كل خدمة بكل عملة كما ستُسعَّر في الزيارة — الخاص أو المحوَّل بسعر الصرف.

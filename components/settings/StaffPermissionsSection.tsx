@@ -71,6 +71,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
   const [roleGrantsBlocked, setRoleGrantsBlocked] = useState(false);
   const [moduleVisibilityBlocked, setModuleVisibilityBlocked] = useState(false);
   const [moduleVisibilityRevision, setModuleVisibilityRevision] = useState(0);
+  const [visibilityExternalRefresh, setVisibilityExternalRefresh] = useState(0);
   const [roleAuditRevision, setRoleAuditRevision] = useState(0);
   const [reload, setReload] = useState(0);
   const [openingProfile, setOpeningProfile] = useState(false);
@@ -126,6 +127,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
     setSelectedId(id);
     setRoleAuditRevision(0);
     setModuleVisibilityRevision(0);
+    setVisibilityExternalRefresh(0);
     setView(null);
     setAudit(null);
     setDraft(null);
@@ -183,6 +185,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
       setDraft(js.staff.grants);
       setReason("");
       setAudit(null);
+      setVisibilityExternalRefresh((n) => n + 1);
       notifyStaffAccessUpdated(view.id);
       if (js.auditPending === true) {
         setAuditPendingNotice(true);
@@ -279,7 +282,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                 {selected && <p className="text-xs text-slate-600">الدور الحالي: {ROLE_LABEL[selected.role]} · <span dir="ltr">@{selected.username}</span></p>}
               </div>
               {activeReceptionId !== null && <button type="button" disabled={navigationBlocked} onClick={() => {
-                setView(null); setDraft(null); setAudit(null); setStatus(""); setError(""); setReload(n => n + 1);
+                setView(null); setDraft(null); setAudit(null); setStatus(""); setError(""); setReload(n => n + 1); setVisibilityExternalRefresh(n => n + 1);
               }} className="min-h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold disabled:opacity-50">تحديث الأذونات</button>}
             </div>
             {activeReceptionId !== null && <div className="space-y-1">
@@ -317,12 +320,12 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                 role={selected.role}
                 displayName={selected.displayName}
                 tab="permissions"
-                refreshRevision={roleAuditRevision + reload}
+                effectivePermissions={activeReceptionId !== null ? (view?.id === selected.id ? view.grants : null) : undefined}
+                refreshRevision={visibilityExternalRefresh}
                 onNavigationBlockedChange={setModuleVisibilityBlocked}
                 onSaved={() => {
                   setModuleVisibilityRevision((n) => n + 1);
                   if (activeReceptionId !== null) setReload((n) => n + 1);
-                  else setRoleAuditRevision((n) => n + 1);
                 }}
               />
             )}
@@ -345,7 +348,10 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
                 role={selected.role as ManagedStaffRole}
                 tab="permissions"
                 onNavigationBlockedChange={setRoleGrantsBlocked}
-                onSaved={() => setRoleAuditRevision((n) => n + 1)}
+                onSaved={() => {
+                  setRoleAuditRevision((n) => n + 1);
+                  setVisibilityExternalRefresh((n) => n + 1);
+                }}
                 moduleExtras={selected.role === "doctor" ? {
                   patients: <>
                     <DoctorPatientCreationPermission staffId={selected.id} editors={doctorEditors} onNavigationBlockedChange={setPatientNavigationBlocked} />

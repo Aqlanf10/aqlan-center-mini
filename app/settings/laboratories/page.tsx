@@ -5,6 +5,7 @@ import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
 import { Icon } from "@/components/Icon";
 import { type Currency, CURRENCIES } from "@/lib/money";
+import { useSession } from "@/components/SessionProvider";
 
 interface Laboratory {
   id: number;
@@ -31,6 +32,12 @@ const CURRENCY_LABELS: Record<Currency, string> = {
 const DELIVERY_PRESETS = [3, 5, 7, 10, 14];
 
 export default function LaboratoriesSettingsPage() {
+  const session = useSession();
+  const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
+  const canAccess =
+    session?.role === "admin" &&
+    (isVerifiedOwner || session.effectivePermissions?.canManageLabDirectory !== false);
+
   const [laboratories, setLaboratories] = useState<Laboratory[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -93,8 +100,12 @@ export default function LaboratoriesSettingsPage() {
   }, []);
 
   useEffect(() => {
+    if (!canAccess) {
+      setLoading(false);
+      return;
+    }
     void loadLaboratories();
-  }, [loadLaboratories]);
+  }, [canAccess, loadLaboratories]);
 
   const openCreateModal = () => {
     setEditingLab(null);
@@ -257,6 +268,31 @@ export default function LaboratoriesSettingsPage() {
     const totalActiveOrders = laboratories.reduce((acc, l) => acc + (l.activeOrdersCount || 0), 0);
     return { total, active, avgDelivery, totalActiveOrders };
   }, [laboratories]);
+
+  if (!canAccess) {
+    return (
+      <main className="mx-auto max-w-3xl p-4 pb-16" dir="rtl">
+        <section
+          data-testid="settings-subpage-denied"
+          role="alert"
+          className="mt-8 rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm"
+        >
+          <h1 className="text-base font-black text-navy-950">غير مصرح بالوصول إلى إدارة المختبرات</h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            هذه الشاشة محصورة بحساب الإدارة المصرح له بإدارة دليل المعامل المتعاقدة فقط.
+          </p>
+          <div className="mt-4">
+            <Link
+              href="/settings"
+              className="inline-flex items-center rounded-xl bg-navy-950 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+            >
+              العودة إلى الإعدادات
+            </Link>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto max-w-5xl p-4 pb-24 text-slate-800" dir="rtl">

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canManageStaff } from "@/lib/hr";
 import { getHrReportSummary } from "@/lib/hr-payroll";
 
@@ -16,6 +17,12 @@ export async function GET() {
   const session = await requireSession();
   if (!session) return denied();
   if (!canManageStaff(session.role)) return forbidden();
+  if (
+    !(await hasLiveStaffRolePermission(session, "canManageHrStaff")) &&
+    !(await hasLiveStaffRolePermission(session, "canViewOperationalReports"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canManageHrStaff");
+  }
 
   try {
     const report = await getHrReportSummary();

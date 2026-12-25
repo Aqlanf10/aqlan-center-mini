@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const boundary = vi.hoisted(() => ({
-  requireSession: vi.fn(), createPayable: vi.fn(), getParty: vi.fn(), getSettings: vi.fn(),
+  requireSession: vi.fn(), hasStaffPermission: vi.fn(), createPayable: vi.fn(), getParty: vi.fn(), getSettings: vi.fn(),
   partyBalances: vi.fn(), partyNativeBalanceSnapshot: vi.fn(), partyStatement: vi.fn(), recordAudit: vi.fn(),
 }));
 vi.mock("../lib/session", () => ({ requireSession: boundary.requireSession }));
+vi.mock("../lib/staff-role-permissions-server", () => ({
+  hasLiveStaffRolePermission: boundary.hasStaffPermission,
+  staffRolePermissionDenied: () => new Response(JSON.stringify({ message: "صلاحية غير ممنوحة." }), { status: 403 }),
+}));
 // Complete route DB surface: no actual pool, schema initialization or financial write.
 vi.mock("../lib/db", () => ({
   createPayable: boundary.createPayable, getParty: boundary.getParty, getSettings: boundary.getSettings,
@@ -25,6 +29,7 @@ const noWrite = () => {
 beforeEach(() => {
   vi.resetAllMocks();
   boundary.requireSession.mockResolvedValue({ userId: 3, username: "synthetic-admin", role: "admin" });
+  boundary.hasStaffPermission.mockResolvedValue(true);
   boundary.getParty.mockResolvedValue(party);
   boundary.getSettings.mockResolvedValue({ "finance.rate.USD": "530", "finance.rate.SAR": "140" });
   boundary.createPayable.mockImplementation(async (value) => ({

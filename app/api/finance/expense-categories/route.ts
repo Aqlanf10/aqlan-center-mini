@@ -16,6 +16,7 @@ import {
 import { STANDARD_EXPENSE_ACCOUNTS } from "@/lib/accounting";
 import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { CLINIC_BASE_CURRENCY } from "@/lib/money";
 import { expenseCatalogueAccess, projectExpenseCategories } from "@/lib/expense-catalogue-visibility";
 
@@ -63,11 +64,14 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role) && session.role !== "accountant") {
+  if (!isAdmin(session.role)) {
     return NextResponse.json(
-      { message: "هذا الإجراء يتطلب صلاحية المدير العام أو المحاسب." },
+      { message: "هذا الإجراء يتطلب صلاحية المدير العام." },
       { status: 403 },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
 
   try {
@@ -159,11 +163,14 @@ export async function POST(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role) && session.role !== "accountant") {
+  if (!isAdmin(session.role)) {
     return NextResponse.json(
-      { message: "هذا الإجراء يتطلب صلاحية المدير العام أو المحاسب." },
+      { message: "هذا الإجراء يتطلب صلاحية المدير العام." },
       { status: 403 },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
 
   try {
@@ -242,11 +249,14 @@ export async function PATCH(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   const session = await requireSession();
   if (!session) return denied();
-  if (!isAdmin(session.role) && session.role !== "accountant") {
+  if (!isAdmin(session.role)) {
     return NextResponse.json(
-      { message: "هذا الإجراء يتطلب صلاحية المدير العام أو المحاسب." },
+      { message: "هذا الإجراء يتطلب صلاحية المدير العام." },
       { status: 403 },
     );
+  }
+  if (!(await hasLiveStaffRolePermission(session, "canEditFinanceSettings"))) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
 
   try {

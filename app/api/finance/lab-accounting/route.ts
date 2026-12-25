@@ -15,6 +15,7 @@ import {
 } from "@/lib/accounting";
 import { canViewFinancialReports, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,12 @@ export async function GET() {
   // Gate before listLabAccountingMappings() so no financial DB rows are read for denied roles.
   if (!canViewFinancialReports(session.role)) {
     return NextResponse.json({ message: "حسابات المختبرات للإدارة والمحاسب المخوّل فقط." }, { status: 403 });
+  }
+  if (
+    (session.role === "admin" || session.role === "accountant") &&
+    !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canViewClinicFinance");
   }
 
   try {
@@ -68,6 +75,12 @@ export async function PATCH(request: Request) {
       { message: "تعديل شجرة الحسابات والربط المالي للمدير وحده." },
       { status: 403 },
     );
+  }
+  if (
+    !(await hasLiveStaffRolePermission(session, "canEditFinanceSettings")) &&
+    !(await hasLiveStaffRolePermission(session, "canManageLabPricing"))
+  ) {
+    return staffRolePermissionDenied(session.role, "canEditFinanceSettings");
   }
 
   let body: unknown;

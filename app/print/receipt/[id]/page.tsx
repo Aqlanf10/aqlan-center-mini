@@ -29,6 +29,7 @@ export default async function ReceiptPage({ params, searchParams }: { params: Pr
   // مفتوحة لكل من يملك جلسة.
   const session = await requireSession();
   if (!session || !canViewMoney(session.role)) notFound();
+  if (session.role === "admin" && !(await hasLiveStaffRolePermission(session, "canViewPatientPayments"))) notFound();
 
   const { id: rawId } = await params;
   const id = Number(rawId);

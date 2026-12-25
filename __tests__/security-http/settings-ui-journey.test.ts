@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "pg";
 import { chromium, type Browser, type BrowserContext, type Page, type Locator } from "playwright";
-import { authedGet, authedMutation, baseUrl, harness } from "./_server";
+import { authedGet, authedMutation, baseUrl, harness, TEST_USERS } from "./_server";
 
 /** Browser proof for Phase 1B: UI -> persistence -> audit -> real recall consumer. */
 let browser: Browser;
@@ -261,16 +261,39 @@ describe("رحلة واجهة الإعداد إلى المستهلك الحقي�
     await openFollowUpEditor("30");
   }, 120_000);
 
-  it("يعرض تجربة قراءة نظيفة للاستقبال بلا أزرار تحرير", async () => {
+  it("يمنع الاستقبال الافتراضي من الإعدادات ويعرض تجربة قراءة نظيفة بلا أزرار تحرير أو روابط إدارية عند المنح الصريح", async () => {
     const readOnly = await browser.newContext({ viewport: { width: 768, height: 900 }, locale: "ar-YE" });
+    const prevRow = await db.query<{ permissions: string | null }>(
+      "SELECT permissions FROM users WHERE username = $1",
+      [TEST_USERS.reception.username],
+    );
+    const originalPermissions = prevRow.rows[0]?.permissions ?? null;
     try {
       await readOnly.addCookies([{ ...sessionCookie(securityHarness.sessions.reception.cookie), url: baseUrl }]);
       const readOnlyPage = await readOnly.newPage();
       await readOnlyPage.goto(`${baseUrl}/settings`);
-      await readOnlyPage.getByText("عرض للقراءة فقط حسب صلاحيات حسابك.").waitFor();
+      await readOnlyPage.locator('[data-testid="module-visibility-blocked"], [data-testid="settings-access-denied"]').first().waitFor();
       expect(await readOnlyPage.getByRole("button", { name: "تعديل", exact: true }).count()).toBe(0);
       expect(await readOnlyPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+      const mergedPermissions = {
+        ...(originalPermissions ? JSON.parse(originalPermissions) : {}),
+        canViewSettings: true,
+      };
+      await db.query(
+        "UPDATE users SET permissions = $1 WHERE username = $2",
+        [JSON.stringify(mergedPermissions), TEST_USERS.reception.username],
+      );
+      await readOnlyPage.goto(`${baseUrl}/settings`);
+      await readOnlyPage.getByText("عرض للقراءة فقط حسب صلاحيات حسابك.").waitFor();
+      expect(await readOnlyPage.getByRole("button", { name: "تعديل", exact: true }).count()).toBe(0);
+      expect(await readOnlyPage.locator('a[href="/settings/users"], a[href="/settings/audit"], a[href="/settings/reset"]').count()).toBe(0);
+      expect(await readOnlyPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     } finally {
+      await db.query(
+        "UPDATE users SET permissions = $1 WHERE username = $2",
+        [originalPermissions, TEST_USERS.reception.username],
+      ).catch(() => {});
       await readOnly.close();
     }
   });

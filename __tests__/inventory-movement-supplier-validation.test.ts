@@ -89,8 +89,26 @@ describe("inventory movement supplier ID HTTP boundary", () => {
     expect(mocks.createMovement).not.toHaveBeenCalled();
   });
 
-  it.each(["admin", "reception"])("preserves %s purchase permission", async role => {
-    mocks.session.mockResolvedValue({ userId: 7, username: "synthetic-user", role });
+  it("denies reception inventory purchases by default when canRecordInventoryMovements is not granted", async () => {
+    mocks.session.mockResolvedValue({ userId: 7, username: "synthetic-reception", role: "reception" });
+    expect((await request({ supplierPartyId: "42" })).status).toBe(403);
+    expect(mocks.createPurchase).not.toHaveBeenCalled();
+    expect(mocks.createMovement).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "admin", session: { userId: 7, username: "synthetic-admin", role: "admin" } },
+    {
+      label: "reception with explicit inventory grant",
+      session: {
+        userId: 7,
+        username: "synthetic-reception",
+        role: "reception",
+        receptionPermissions: { canViewInventory: true, canRecordInventoryMovements: true },
+      },
+    },
+  ])("preserves $label purchase permission", async ({ session }) => {
+    mocks.session.mockResolvedValue(session);
     expect((await request({ supplierPartyId: "42" })).status).toBe(201);
     expect(mocks.createPurchase).toHaveBeenCalledTimes(1);
   });
