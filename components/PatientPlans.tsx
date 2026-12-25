@@ -101,6 +101,9 @@ export function PatientPlans({ patientId, ...props }: PatientPlansProps) {
 function PatientPlansContent({ patientId, context, onOpenClinicalContext, onNavigationGuardChange, onOpenTreatmentEntry }: PatientPlansProps) {
   const session = useSession();
   const financialAuthority = JSON.stringify([session?.username, session?.role, session?.permissions ?? null, session?.effectivePermissions ?? null]);
+  const mayRecordConsent = (session?.role === "admin" || session?.role === "reception") &&
+    session.effectivePermissions?.canViewPlans !== false && session.effectivePermissions?.canViewPatientPayments !== false &&
+    session.effectivePermissions?.canRecordPlanConsent !== false;
   // (TD-05) الأساس دستوري من الكود — وعملة كل خطةٍ تُعرض بعملتها هي.
   const fallback: Currency = CLINIC_BASE_CURRENCY;
   const [plans, setPlans] = useState<Plan[]>([]);
@@ -499,7 +502,7 @@ function PatientPlansContent({ patientId, context, onOpenClinicalContext, onNavi
               ) : null}
 
 
-              {plan.status === "active" && !plan.consentAt && coverageVerified && (plan.items.length > 0 || !plan.totalFromItems && plan.totalMinor > 0) ? (
+              {mayRecordConsent && plan.status === "active" && !plan.consentAt && coverageVerified && (plan.items.length > 0 || !plan.totalFromItems && plan.totalMinor > 0) ? (
                 consentFor === plan.id ? (
                   <ConsentForm plan={plan}
                     scheduleExists={loading || readUnavailable ? null : canSeeFinancial ? plan.installments.length > 0
