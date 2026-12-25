@@ -186,6 +186,8 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   // عاجلة جديدة. مقاطعة من يعرف لا تنبيه، والمعلومة الجديدة تستحق الصراخ.
   const [urgentDismissed, setUrgentDismissed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [logoutBusy, setLogoutBusy] = useState(false);
+  const [logoutError, setLogoutError] = useState(false);
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -539,7 +541,12 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
   const fallbackHomeHref = nav.find((item) => routeModuleKeyForPath(item.href, session.role) !== routeModuleKey)?.href ?? "/account";
 
   const signOut = async () => {
-    await logout();
+    if (logoutBusy) return;
+    setLogoutBusy(true);
+    setLogoutError(false);
+    try { await logout(); router.replace("/login"); }
+    catch { setLogoutError(true); }
+    finally { setLogoutBusy(false); }
   };
 
   const isActive = (href: string) =>
@@ -610,16 +617,17 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
                 className="shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-700" title="حسابي — تغيير كلمة المرور">
                 <Icon name="user" className="h-4 w-4" />
               </a>
-              <a href="/login" aria-label="شاشة الدخول"
+              <button type="button" onClick={signOut} disabled={logoutBusy} aria-label="شاشة الدخول"
                 className="shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-700" title="تبديل الحساب / تسجيل الدخول">
                 <Icon name="logout" className="h-4 w-4" />
-              </a>
+              </button>
             </div>
           </div>
         ) : null}
       </aside>
 
       <div className="flex-1 pb-20 lg:pb-0 flex flex-col min-w-0 print:block print:pb-0">
+        {logoutError && <div role="alert" className="border-b border-danger-200 bg-danger-50 px-4 py-2 text-danger-700">تعذّر إنهاء الجلسة. أعد المحاولة عند عودة الاتصال.</div>}
         {/* بانر الرسائل العاجلة — ألم مريض لا ينتظر دور الشارة */}
         {showUrgentBanner && (
           <div
@@ -825,6 +833,7 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
           )}
           <button
             onClick={signOut}
+            disabled={logoutBusy}
             aria-label="خروج"
             className="shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
           >

@@ -4,7 +4,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { consumeStaffLoginAttempt, findUserByUsername, recordAudit, updateUser } from "@/lib/db";
 import {
-  SESSION_COOKIE, SESSION_DURATION_MS, createSessionToken, hashPassword,
+  SESSION_COOKIE, SESSION_DURATION_MS, createSessionToken, hashPassword, newStaffSessionId,
   sessionCredentialVersion, sessionPermissionVersion, verifyPassword,
 } from "@/lib/auth";
 import { staffSessionCookieSecure } from "@/lib/sessionCookie";
@@ -86,6 +86,7 @@ export async function POST(request: Request) {
       username: updated.username,
       role: updated.role,
       expiresAt: Date.now() + SESSION_DURATION_MS,
+      sessionId: newStaffSessionId(),
       partyId: updated.partyId,
       credentialVersion: sessionCredentialVersion(passwordHash),
       // Match login issuance, using the current permissions returned by the update.

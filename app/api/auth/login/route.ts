@@ -15,6 +15,7 @@ import {
   SESSION_COOKIE,
   SESSION_DURATION_MS,
   createSessionToken,
+  newStaffSessionId,
   verifyPassword,
   sessionCredentialVersion,
   sessionPermissionVersion,
@@ -144,6 +145,7 @@ export async function POST(request: Request) {
       username: user.username,
       role: user.role,
       expiresAt,
+      sessionId: newStaffSessionId(),
       // جهة الطبيب المرتبطة (§٣٥): بها يعرف الخادم مرضى هذا الحساب فيحجب ما ليس لهم.
       partyId: user.partyId,
       credentialVersion: sessionCredentialVersion(user.passwordHash),

@@ -80,6 +80,8 @@ beforeAll(async () => {
   await client.connect();
   const baselineSql = await readFile(path.resolve("migrations/0001_baseline_schema.sql"), "utf8");
   await client.query(baselineSql);
+  // This intentionally minimal fixture must include the required logout security table.
+  await client.query(await readFile(path.resolve("migrations/0175_staff_session_logout_revocations.sql"), "utf8"));
   const { rows } = await client.query<{ id: number }>(
     `INSERT INTO users (username, display_name, password_hash, role, is_active)
      VALUES ('backupadmin', 'مدير النسخ', 'test-password-hash', 'admin', true)
@@ -373,6 +375,17 @@ describe("الفشل المغلق عند نقص الجداول — لا إصلا
     // لا شيء وصل القاعدة بعد الإسقاط سوى محاولات قراءة فاشلة — لا DDL إصلاح
     const slice = recorded.slice(recordedBefore).join("\n");
     expect(slice).not.toMatch(/\b(?:INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE|GRANT|REVOKE|COMMENT|CALL|DO)\b/i);
+  });
+
+  it("missing logout store fails closed without repairing schema in backup reader", async () => {
+    await client.query("ALTER TABLE staff_session_logout_revocations RENAME TO synthetic_missing_logout_table");
+    try {
+      const before = mark();
+      expect((await backupStatusRoute.GET!() as Response).status).toBe(503);
+      expectSliceReadOnly(before);
+    } finally {
+      await client.query("ALTER TABLE synthetic_missing_logout_table RENAME TO staff_session_logout_revocations");
+    }
   });
 
   it("users مُسقط ⇒ المصادقة القرائية تفشل مغلقًا (503) بلا جلسة مزوّرة ولا إصلاح", async () => {

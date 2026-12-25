@@ -1,3 +1,5 @@
+import { OWNER_USER_TRASH_GUARD_MIGRATION } from "../../lib/owner-user-trash-schema";
+import { STAFF_SESSION_LOGOUT_REVOCATIONS_MIGRATION } from "../../lib/staff-session-logout-schema";
 import { DOCTOR_REVOCATION_SQL } from "../../lib/doctor-revocation-schema";
 import { STAFF_REVOCATION_SQL } from "../../lib/staff-revocation-schema";
 import { PRESCRIPTION_DOCTOR_SNAPSHOT_SQL, RADIOLOGY_REQUESTS_SQL } from "../../lib/clinical-issuance-schema";
@@ -81,6 +83,8 @@ it('runtime registers exact additive contracts without fabricating facts, receip
   expect(files.find(file => file.version === "0172")?.sql).toBe(PATIENT_PORTAL_SECURITY_SQL);
   expect(files.find(file => file.version === "0173")?.sql).toBe(PATIENT_PORTAL_POLICIES_SQL);
   expect(files.find(file => file.version === "0174")).toEqual(STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION);
+  expect(files.find(file => file.version === "0175")).toEqual(STAFF_SESSION_LOGOUT_REVOCATIONS_MIGRATION);
+  expect(files.find(file => file.version === "0176")).toEqual(OWNER_USER_TRASH_GUARD_MIGRATION);
   const appearance = files.find(file => file.version === "0146")!;
   expect(appearance.sql).toBe(DOCUMENT_PHOTO_APPEARANCE_SQL);
   expect(approved).toMatchObject({name:"approved_agreement_principal",filename:"0064_approved_agreement_principal.sql",checksum:"aefc040a29c8b887a8eeca073103ce4268a8851b89e0025b406941e48f247655"});
@@ -109,6 +113,8 @@ it('runtime registers exact additive contracts without fabricating facts, receip
     { version: "0172", name: "patient_portal_security", checksum: createHash("sha256").update(PATIENT_PORTAL_SECURITY_SQL).digest("hex") },
     { version: "0173", name: "patient_portal_policies_and_announcements", checksum: createHash("sha256").update(PATIENT_PORTAL_POLICIES_SQL).digest("hex") },
     STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION,
+    STAFF_SESSION_LOGOUT_REVOCATIONS_MIGRATION,
+    OWNER_USER_TRASH_GUARD_MIGRATION,
   ].map(file => ({ version: file.version, name: file.name, checksum: file.checksum, adopted: false })));
   for (const table of ['doctor_revocation_evidence', 'doctor_revocation_receipts', 'staff_revocation_evidence', 'staff_revocation_receipts', 'radiology_requests', 'hr_effective_streams', 'hr_effective_revisions', 'hr_temporal_write_receipts', 'hr_staff', 'hr_settings', 'inventory_purchase_receipts', 'ortho_clinical_workspaces', 'ortho_clinical_workspace_revisions', 'supplier_invoices', 'supplier_invoice_number_claims', 'supplier_po_advances', 'inventory_opening_import_batches']) {
     expect((await fixture.source.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, table).toBe(0);

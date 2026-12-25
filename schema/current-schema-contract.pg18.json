@@ -4,11 +4,11 @@
   "generatedBy": "ensureSchema()",
   "generatedOnServerVersion": "18.6",
   "counts": {
-    "tables": 217,
-    "columns": 2611,
-    "constraints": 3349,
-    "indexes": 609,
-    "triggers": 199
+    "tables": 218,
+    "columns": 2614,
+    "constraints": 3354,
+    "indexes": 611,
+    "triggers": 201
   },
   "tables": {
     "agreement_delta_amendments": {
@@ -7316,7 +7316,15 @@
           "unique": false
         }
       },
-      "triggers": {}
+      "triggers": {
+        "owner_trashed_user_hr_link_guard": {
+          "timing": "BEFORE",
+          "events": [
+            "INSERT",
+            "UPDATE"
+          ]
+        }
+      }
     },
     "hr_staff_changes": {
       "columns": {
@@ -22226,6 +22234,45 @@
         }
       }
     },
+    "staff_session_logout_revocations": {
+      "columns": {
+        "expires_at": {
+          "type": "timestamptz",
+          "nullable": false
+        },
+        "revoked_at": {
+          "type": "timestamptz",
+          "nullable": false
+        },
+        "session_key": {
+          "type": "text",
+          "nullable": false
+        }
+      },
+      "primaryKey": [
+        "session_key"
+      ],
+      "unique": [],
+      "checks": [
+        "staff_session_logout_revocations_session_key_check"
+      ],
+      "foreignKeys": [],
+      "indexes": {
+        "staff_session_logout_revocations_expiry": {
+          "columns": [
+            "expires_at"
+          ],
+          "unique": false
+        },
+        "staff_session_logout_revocations_pkey": {
+          "columns": [
+            "session_key"
+          ],
+          "unique": true
+        }
+      },
+      "triggers": {}
+    },
     "stock_lots": {
       "columns": {
         "cost_snapshot": {
@@ -24066,7 +24113,15 @@
           "unique": true
         }
       },
-      "triggers": {}
+      "triggers": {
+        "owner_trashed_user_update_guard": {
+          "timing": "BEFORE",
+          "events": [
+            "DELETE",
+            "UPDATE"
+          ]
+        }
+      }
     },
     "visit_procedures": {
       "columns": {

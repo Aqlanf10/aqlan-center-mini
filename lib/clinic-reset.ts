@@ -246,6 +246,7 @@ export const RESET_KEEP_TABLES = [
   "doctor_revocation_receipts",
   "staff_revocation_evidence",
   "staff_revocation_receipts",
+  "staff_session_logout_revocations",
   "ortho_permission_rules",
   "ortho_permission_delegations",
   "ortho_permission_audit_logs",

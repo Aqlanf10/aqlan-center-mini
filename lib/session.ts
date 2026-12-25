@@ -1,6 +1,7 @@
 import { cookies, headers } from "next/headers";
 import { SESSION_COOKIE, readSessionToken, sessionCredentialVersion, type SessionPayload } from "./auth";
-import { sessionPermissionVersion } from "./auth";
+import { sessionPermissionVersion, sessionRevocationKey } from "./auth";
+import { staffBearerToken } from "./sessionCookie";
 import { financeAccessFor } from "./finance-permissions";
 import { findUserByUsername, type DbClient } from "./db";
 
@@ -8,8 +9,8 @@ type CurrentSession = SessionPayload & { canCollectPayments?: boolean; canPrintO
 
 async function currentSession(payload: SessionPayload | null, client?: DbClient): Promise<CurrentSession | null> {
   if (!payload?.credentialVersion) return null;
-  const user = client ? await findUserByUsername(payload.username, client) : await findUserByUsername(payload.username);
-  if (client && payload.expiresAt < Date.now()) return null;
+  const user = await findUserByUsername(payload.username, client, sessionRevocationKey(payload));
+  if (payload.expiresAt <= Date.now()) return null;
   if (!user || !user.isActive || user.id !== payload.userId
     || payload.credentialVersion !== sessionCredentialVersion(user.passwordHash)) return null;
   /* (P2-1) تغيير الدور يُبطل الجلسة: الباب (proxy) يحرس الكاشير والمحاسب بالدور
@@ -28,12 +29,12 @@ async function currentSession(payload: SessionPayload | null, client?: DbClient)
 /**
  * الجلسة الموثوقة — مصادقة رقمية صارمة وموقعة بتوقيع HMAC-SHA256.
  *
- * تقرأ الكوكي الموقّعة أولاً، وتدعم ترويسة Authorization: Bearer كخيار بديل
+ * تقرأ Authorization: Bearer أولاً، وتدعم الكوكي الموقّعة كخيار بديل
  * معتمد ومتحقق منه رقمياً للتطبيقات الخارجية ومزامنة الهواتف.
  * لا يُعتمد أي تجاوز غير موقّع، ولا جلسة افتراضية.
  */
 /**
- * قراءة الحمولة الموقّعة حصرًا — كوكي ثم Bearer، بتحقق HMAC كامل ولا **أي**
+ * قراءة الحمولة الموقّعة حصرًا — Bearer ثم كوكي، بتحقق HMAC كامل ولا **أي**
  * وصولٍ إلى قاعدة البيانات.
  *
  * هذه هي الطبقة التي يبني عليها المسار القرائي لنظام النسخ
@@ -42,15 +43,14 @@ async function currentSession(payload: SessionPayload | null, client?: DbClient)
  * فلا يصل مسار النسخ أبدًا إلى أي DDL ضمني.
  */
 export async function readSessionPayload(): Promise<SessionPayload | null> {
+  let bearer: string | null | undefined;
   try {
-    const headerList = await headers();
-    const authHeader = headerList.get("authorization")?.trim() ?? "";
-    if (/^bearer\s+/i.test(authHeader)) {
-      const token = authHeader.replace(/^bearer\s+/i, "").trim();
-      return token ? readSessionToken(token) : null;
-    }
+    bearer = staffBearerToken((await headers()).get("authorization"));
   } catch {
-    // تجاهل الأخطاء عند استدعاء headers خارج سياق الطلب
+    // Outside a request context, cookie access below also fails closed.
+  }
+  if (bearer !== undefined) {
+    try { return readSessionToken(bearer ?? undefined); } catch { return null; }
   }
 
   try {

@@ -3,6 +3,7 @@ import {
   sqlExcludeTrashedAppointment,
   sqlExcludeTrashedLabOrder,
   sqlExcludeTrashedPatient,
+  sqlExcludeTrashedUser,
   sqlExcludeTrashedVisit,
 } from "./owner-hr-trash-sql";
 import { INVOICE_ADVANCE_ALLOCATIONS_SQL } from "./invoice-advance-allocation-schema";
@@ -11,10 +12,12 @@ import { INVENTORY_PARITY_RUNTIME_MIGRATIONS } from "./inventory-parity-schemas"
 import { ORTHO_PRIVACY_PERMISSIONS_MIGRATION } from "./ortho-privacy-schema";
 import { ORTHO_ADVANCED_WORKSPACE_MIGRATION } from "./ortho-advanced-workspace-schema";
 import { OWNER_CLINICIAN_BINDING_MIGRATION } from "./owner-clinician-binding-schema";
+import { OWNER_USER_TRASH_GUARD_MIGRATION } from "./owner-user-trash-schema";
 import { ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION } from "./ortho-ceph-single-clinician-schema";
 import { PATIENT_PORTAL_POLICIES_SQL, PATIENT_PORTAL_SECURITY_SQL } from "./patient-portal-security-schema";
 import { STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION } from "./staff-revocation-keys-extension-schema";
 import { STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION } from "./staff-revocation-governance-keys-schema";
+import { STAFF_SESSION_LOGOUT_REVOCATIONS_MIGRATION } from "./staff-session-logout-schema";
 import { protectInventoryHistoryForReset } from "./inventory-domain/reset-protection";
 import { readInsuranceJournalEntries } from "./insurance-db";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
@@ -176,7 +179,7 @@ import {
 import { costNow, issuedCostMinor, movementCostsAtIndexes, type CostedMovement } from "./inventoryCost";
 import { quantityAtoms, QUANTITY_SCALE } from "./inventory-domain/quantities";
 import { proportionalCostMinor } from "./inventory-domain/treatment-cost";
-import { hashPassword, type SessionPayload } from "./auth";
+import { hashPassword, sessionRevocationKey, type SessionPayload } from "./auth";
 import { seedDefaultServices } from "./services-seed";
 import { seedDefaultLabServices } from "./lab-services-seed";
 import {
@@ -2133,6 +2136,8 @@ export function ensureSchema(): Promise<void> {
         checksum: checksumOf(PATIENT_PORTAL_POLICIES_SQL),
       },
       STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION,
+      STAFF_SESSION_LOGOUT_REVOCATIONS_MIGRATION,
+      OWNER_USER_TRASH_GUARD_MIGRATION,
     ]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
@@ -3101,14 +3106,34 @@ function toUser(row: UserRow): StaffUser {
  * موظفة الاستقبال ستكتب `Reception` أو `reception` حسب ما تفعله لوحة المفاتيح، ورفض
  * الدخول لهذا السبب يعني اتصالًا بك في أول صباح.
  */
-export async function findUserByUsername(username: string, client?: DbClient): Promise<StaffUser | null> {
+export async function findUserByUsername(username: string, client?: DbClient, sessionKey?: string): Promise<StaffUser | null> {
   if (!client) await ensureSchema();
   const { rows } = await (client ?? getPool()).query<UserRow>(
-    `SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND is_active LIMIT 1${client ? " FOR SHARE" : ""}`,
-    [username],
+    `SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND is_active AND ${sqlExcludeTrashedUser("users.id")}${sessionKey ? " AND NOT EXISTS (SELECT 1 FROM staff_session_logout_revocations WHERE session_key = $2)" : ""} LIMIT 1${client ? " FOR SHARE" : ""}`,
+    sessionKey ? [username, sessionKey] : [username],
   );
   return rows[0] ? toUser(rows[0]) : null;
 }
+
+/** Durable, per-token logout; do not invalidate unrelated sessions or store credentials. */
+export async function revokeStaffSession(payload: SessionPayload): Promise<void> {
+  await ensureSchema();
+  const key = sessionRevocationKey(payload);
+  // Expiry grace prevents clock skew from resurrecting an otherwise valid token.
+  const result = await getPool().query(
+    `WITH pruned AS (
+       DELETE FROM staff_session_logout_revocations
+        WHERE expires_at < NOW() - INTERVAL '1 day'
+     )
+     INSERT INTO staff_session_logout_revocations(session_key, expires_at)
+     VALUES ($1, $2::timestamptz)
+     ON CONFLICT (session_key) DO UPDATE SET session_key = EXCLUDED.session_key
+     RETURNING session_key`,
+    [key, new Date(payload.expiresAt).toISOString()],
+  );
+  if (result.rowCount !== 1) throw new Error("staff_session_logout_not_persisted");
+}
+
 
 export async function countUsers(): Promise<number> {
   await ensureSchema();
@@ -15755,6 +15780,7 @@ export async function listUsers(): Promise<StaffAccount[]> {
             u.party_id, p.name AS party_name,
             u.specialty, u.branch, u.permissions, u.commission_config
        FROM users u LEFT JOIN parties p ON p.id = u.party_id
+      WHERE ${sqlExcludeTrashedUser("u.id")}
       ORDER BY u.is_active DESC, u.created_at`,
   );
   return rows.map((row) => ({
@@ -15820,15 +15846,17 @@ export async function linkUserDoctor(
   }
   /* (P0-1) ربط/فكّ ربط حسابٍ يحمل إعدادًا متقدّمًا يغيّر سياسة الجهتين — من الآن:
      القديمة تفقده والجديدة تكسبه، ولا يمسّ ذلك ما قُبض قبل الربط. */
+  let targetAvailable = false;
   const { result: rows } = await withDoctorCommissionChange(
     ctx, "advanced",
     async (client) => {
       const { rows: current } = await client.query<{ party_id: number | null }>(
-        `SELECT party_id FROM users WHERE id = $1 FOR UPDATE`, [userId],
+        `SELECT party_id FROM users WHERE id = $1 AND ${sqlExcludeTrashedUser("users.id")} FOR UPDATE`, [userId],
       );
-      return [current[0]?.party_id ?? null, partyId];
+      targetAvailable = current.length === 1;
+      return targetAvailable ? [current[0].party_id, partyId] : [];
     },
-    async (client) => (await client.query<{
+    async (client) => targetAvailable ? (await client.query<{
       id: number; username: string; display_name: string;
       role: string; is_active: boolean; created_at: Date;
       party_id: number | null; party_name: string | null;
@@ -15836,7 +15864,7 @@ export async function linkUserDoctor(
     `UPDATE users SET party_id = $2 WHERE id = $1
      RETURNING id, username, display_name, role, is_active, created_at, party_id`,
     [userId, partyId],
-    )).rows,
+    )).rows : [],
   );
   if (!rows[0]) return null;
   let partyName: string | null = null;
@@ -16086,7 +16114,7 @@ export async function updateUser(id: number, input: {
          ELSE permissions
        END,
        commission_config = CASE WHEN $10::boolean THEN NULL ELSE COALESCE($9::text, commission_config) END
-     WHERE id = $1 AND (NOT $11::boolean OR (
+     WHERE id = $1 AND ${sqlExcludeTrashedUser("users.id")} AND (NOT $11::boolean OR (
        role = 'reception' AND permissions IS NOT DISTINCT FROM $12::text AND is_active = $13::boolean
      )) AND ($14::text IS NULL OR role = $14::text)
      AND (NOT $15::boolean OR (
