@@ -243,12 +243,12 @@ it("protects the clinical chart independently of the reception invoice tooth sel
   const recorded = await authedMutation(chartPath, h.sessions.admin, "POST", JSON.stringify({
     toothCode: 18, condition: "caries", stage: "existing", surfaces: "MO", note,
   }));
-  expect(recorded.status()).toBe(201);
+  expect(recorded.status).toBe(201);
   const authorizedChart = await authedGet(chartPath, h.sessions.admin);
-  expect(authorizedChart.status()).toBe(200);
+  expect(authorizedChart.status).toBe(200);
   expect((await authorizedChart.json()).records).toEqual([expect.objectContaining({ toothCode: 18, condition: "caries", surfaces: "MO", note })]);
   const receptionChart = await authedGet(chartPath, h.sessions.reception);
-  expect(receptionChart.status()).toBe(403);
+  expect(receptionChart.status).toBe(403);
   const denied = await receptionChart.json();
   expect(denied).toEqual({ message: expect.any(String) });
   expect(JSON.stringify(denied)).not.toContain(note);
