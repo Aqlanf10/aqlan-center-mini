@@ -90,14 +90,6 @@ table.items td.num, table.items th.num { text-align: left; white-space: nowrap; 
   display: block;
 }
 
-/* كشف حساب المريض ورقة A4: شعار أكبر في العرض والطباعة، سواءً كان كامل
-   السجل أو محدد الفترة. لا يتغير حجم شعار السند ربع الورقة أو بقية المستندات. */
-.statement-sheet .print-logo,
-.sheet-report[data-report="patient-statement"] .print-logo {
-  width: 22mm;
-  height: 22mm;
-}
-
 /* علامة «نسخة معاد طباعتها» — مخفية حتى تُطلب. */
 .reprint-mark { display: none; }
 .reprint-mark-on,

@@ -20,8 +20,8 @@ describe("unified document shared renderer: hosted browser/PDF", () => {
     { name: "short", rows: 4, logo: true, sheetClass: "sheet-a4", report: undefined, logoMm: 11 },
     { name: "long", rows: 100, logo: true, sheetClass: "sheet-a4", report: undefined, logoMm: 11 },
     { name: "missing-logo", rows: 4, logo: false, sheetClass: "sheet-a4", report: undefined, logoMm: 11 },
-    { name: "statement-current", rows: 4, logo: true, sheetClass: "sheet-a4 statement-sheet", report: undefined, logoMm: 22 },
-    { name: "statement-cutoff", rows: 100, logo: true, sheetClass: "sheet-report", report: "patient-statement", logoMm: 22 },
+    { name: "statement-current", rows: 1, logo: true, sheetClass: "sheet-a4 statement-sheet", report: undefined, logoMm: 11 },
+    { name: "statement-cutoff", rows: 100, logo: true, sheetClass: "sheet-report", report: "patient-statement", logoMm: 11 },
     { name: "other-report", rows: 4, logo: true, sheetClass: "sheet-report", report: "daily", logoMm: 11 },
   ])("$name preserves RTL, readable money and all pages", async ({ name, rows, logo, sheetClass, report, logoMm }) => {
     const body = renderToStaticMarkup(<><PrintDocumentWatermark src={logo ? "/logo.png" : ""} /><div className="print-root"><div className={`sheet ${sheetClass}`} data-report={report} dir="rtl">
@@ -49,6 +49,24 @@ describe("unified document shared renderer: hosted browser/PDF", () => {
         expect(Math.abs(size.center)).toBeLessThan(1);
       };
       await assertBrandLogo();
+      const isStatement = name.startsWith("statement-");
+      const screenMark = await page.locator("body > .print-document-watermark").evaluate(mark => {
+        const rect = mark.getBoundingClientRect();
+        return { width: rect.width, height: rect.height, display: getComputedStyle(mark).display,
+          position: getComputedStyle(mark).position, opacity: getComputedStyle(mark).opacity,
+          center: (rect.left + rect.right - document.documentElement.clientWidth) / 2,
+          tableMarksHidden: [...document.querySelectorAll(".print-table-watermark")].every(node => getComputedStyle(node).display === "none") };
+      });
+      if (isStatement) {
+        expect(screenMark.display).toBe("block");
+        expect(screenMark.position).toBe("absolute");
+        expect(screenMark.width).toBeCloseTo(106 * 96 / 25.4, 1);
+        expect(screenMark.height).toBeCloseTo(90 * 96 / 25.4, 1);
+        expect(Math.abs(screenMark.center)).toBeLessThan(1);
+        expect(screenMark.opacity).toBe("0.15");
+        expect(screenMark.tableMarksHidden).toBe(true);
+        await page.screenshot({ path: resolve(output, `${name}-screen.png`), fullPage: true });
+      } else expect(screenMark.display).toBe("none");
       await page.emulateMedia({ media: "print" });
       await assertBrandLogo();
       const geometry = await page.evaluate(() => {
@@ -57,6 +75,7 @@ describe("unified document shared renderer: hosted browser/PDF", () => {
         const mark = document.querySelector<HTMLElement>("body > .print-document-watermark")!;
         return { first: fields[0].getBoundingClientRect().x, second: fields[1].getBoundingClientRect().x,
           opacity: getComputedStyle(mark).opacity, markPosition: getComputedStyle(mark).position,
+          markWidth: mark.getBoundingClientRect().width, markHeight: mark.getBoundingClientRect().height,
           watermarkRoots: document.querySelectorAll(".print-document-watermark").length,
           oldTableMarksHidden: [...document.querySelectorAll(".print-table-watermark")].every(node => getComputedStyle(node).display === "none"),
           headers: getComputedStyle(table.querySelector("thead")!).display,
@@ -65,6 +84,8 @@ describe("unified document shared renderer: hosted browser/PDF", () => {
       });
       expect(geometry.first).toBeGreaterThan(geometry.second); expect(geometry.opacity).toBe("0.15");
       expect(geometry.markPosition).toBe("fixed"); expect(geometry.watermarkRoots).toBe(1); expect(geometry.oldTableMarksHidden).toBe(true);
+      expect(geometry.markWidth).toBeCloseTo((isStatement ? 106 : 76) * 96 / 25.4, 1);
+      expect(geometry.markHeight).toBeCloseTo((isStatement ? 90 : 65) * 96 / 25.4, 1);
       expect(await page.locator(".print-document-watermark img").count()).toBe(logo ? 1 : 0);
       expect(geometry.headers).toBe("table-header-group"); expect(geometry.totals).toBe("table-row-group");
       expect(geometry.horizontalOverflow).toBe(false); expect(await page.locator("tbody tr").count()).toBe(rows);
