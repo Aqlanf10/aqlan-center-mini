@@ -5,6 +5,7 @@ import { getPortalStaffAccess } from "@/lib/portal-security";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { consumeSecurityLimit } from "@/lib/security-rate-limit";
 import { requireSessionStrict } from "@/lib/session";
+import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,9 @@ export async function POST(request: Request) {
     );
   }
 
+  if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
+    return staffRolePermissionDenied(session.role, "canUseMessages");
+  }
   const access = await getPortalStaffAccess(session.userId, session);
   if (!access || !access.isActive || !access.canInspectRetainedMessages) {
     return NextResponse.json(
