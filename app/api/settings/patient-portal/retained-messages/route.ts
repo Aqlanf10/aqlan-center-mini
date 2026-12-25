@@ -30,6 +30,9 @@ export async function POST(request: Request) {
   if (!(await hasLiveStaffRolePermission(session, "canUseMessages"))) {
     return staffRolePermissionDenied(session.role, "canUseMessages");
   }
+  if (!(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+    return staffRolePermissionDenied(session.role, "canViewPatients");
+  }
   const access = await getPortalStaffAccess(session.userId, session);
   if (!access || !access.isActive || !access.canInspectRetainedMessages) {
     return NextResponse.json(
