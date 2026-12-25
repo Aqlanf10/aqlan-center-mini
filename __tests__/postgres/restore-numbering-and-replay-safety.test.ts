@@ -153,6 +153,10 @@ describe.sequential("Restore numbering protection (0103/0104 equivalents) & post
     const adminSession = await purchaseTestSession(`syn-rnrs-admin-${key()}`, "admin");
     const doctorSession = await purchaseTestSession(`syn-rnrs-doctor-${key()}`, "doctor");
     const receptionSession = await purchaseTestSession(`syn-rnrs-reception-${key()}`, "reception");
+    await srcPool.query("UPDATE users SET permissions = $2 WHERE id = $1", [
+      receptionSession.userId,
+      JSON.stringify({ canViewInventory: true, canManageInventory: true, canRecordInventoryMovements: true }),
+    ]);
     await srcPool.query("UPDATE users SET party_id = $2 WHERE id = $1", [doctorSession.userId, doctorPartyId]);
 
     const doctorActor = { userId: doctorSession.userId, username: doctorSession.username, role: doctorSession.role };

@@ -11,7 +11,16 @@ const q = async (sql: string, values: unknown[] = []) => (await db.getPool().que
 const session: SessionPayload = { userId: 1, username: "synthetic-shade-admin", role: "admin", credentialVersion: "synthetic", expiresAt: Date.now() + 3600000 };
 const shade = (code = "A2"): LabShadeSpecification => ({ version: 1, teeth: [{ toothCode: 11, cervical: null, body: { guide: "vita_classical", code }, incisal: { guide: "vita_3d_master", code: "0M3" } }] });
 let serial = 0;
-beforeAll(async () => { await db.ensureSchema(); }, 180000);
+beforeAll(async () => {
+  await db.ensureSchema();
+  const [userRow] = await q(
+    `INSERT INTO users(username, password_hash, display_name, role, is_active, permissions)
+     VALUES ('synthetic-shade-admin', 'synthetic-hash', 'Synthetic Shade Admin', 'admin', true, '{}')
+     ON CONFLICT (username) DO UPDATE SET role = 'admin', is_active = true
+     RETURNING id`,
+  );
+  session.userId = userRow.id;
+}, 180000);
 afterAll(async () => { await db.resetPoolForTesting(); });
 async function fixture(value: LabShadeSpecification | null = shade()) {
  const n = ++serial;

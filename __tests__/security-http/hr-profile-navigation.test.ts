@@ -42,8 +42,22 @@ it('HTTP private current-pay projection is precise in all currencies and denied 
       expect((await api('GET', `/api/hr/staff/${employee.id}`, undefined, cookie)).status).toBe(403);
     }
   }
-  const directory = await api('GET', '/api/hr/directory', undefined, h.sessions.reception.cookie);
-  expect(directory.status).toBe(200); expect(JSON.stringify(directory.body)).not.toContain('currentPay');
+  const defaultDirectory = await api('GET', '/api/hr/directory', undefined, h.sessions.reception.cookie);
+  expect(defaultDirectory.status).toBe(403);
+  expect(JSON.stringify(defaultDirectory.body)).not.toContain('currentPay');
+
+  const prevRow = await isolated.db.query<{ permissions: string | null }>(
+    "SELECT permissions FROM users WHERE username = 'secreception'",
+  );
+  const originalPerms = prevRow.rows[0]?.permissions ?? null;
+  try {
+    const merged = { ...(originalPerms ? JSON.parse(originalPerms) : {}), canViewHrDirectory: true };
+    await isolated.db.query("UPDATE users SET permissions = $1 WHERE username = 'secreception'", [JSON.stringify(merged)]);
+    const directory = await api('GET', '/api/hr/directory', undefined, h.sessions.reception.cookie);
+    expect(directory.status).toBe(200); expect(JSON.stringify(directory.body)).not.toContain('currentPay');
+  } finally {
+    await isolated.db.query("UPDATE users SET permissions = $1 WHERE username = 'secreception'", [originalPerms]);
+  }
 });
 for (const width of [390, 1280]) it(`native employee links, wage source, metadata edit and preserved navigation at ${width}`, async () => {
   const context = await browser.newContext({ viewport: { width, height: 900 } });

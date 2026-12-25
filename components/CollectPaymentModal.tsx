@@ -131,6 +131,7 @@ export function CollectPaymentModal({
   const initializedSessionRef = useRef<string | null>(null);
   const [initializedFor, setInitializedFor] = useState<string | null>(null);
   const formReady = initializedFor === initializationKey;
+  const submittingRef = useRef(false);
   const confirmedKeyRef = useRef<string | null>(null);
   const onSuccessRef = useRef(onSuccess);
   useEffect(() => {
@@ -144,7 +145,7 @@ export function CollectPaymentModal({
     onPendingChange?.(false);
   }, [onPendingChange]);
   useEffect(() => {
-    if (!isOpen || busy) return;
+    if (!isOpen || busy || submittingRef.current) return;
     const confirmed = money.attempt;
     if (
       confirmed?.phase === "confirmed" &&
@@ -182,7 +183,7 @@ export function CollectPaymentModal({
   const missingForeignTarget = currency !== base && !invoiceId && !planId && !openingCurrency;
 
   const submit = async (retry = false, review?: { observedReceiptIds: number[] }) => {
-    if (busy || !money.ready || (!retry && (!formReady || !isPositiveAmount))) return;
+    if (submittingRef.current || busy || !money.ready || (!retry && (!formReady || !isPositiveAmount))) return;
     if (accessBlocked && !retry) {
       setError("تم سحب صلاحية التحصيل أو إخفاء وحدة المالية؛ لا يمكن بدء دفعة جديدة.");
       return;
@@ -202,6 +203,7 @@ export function CollectPaymentModal({
       method,
       note: note.trim() || undefined,
     });
+    submittingRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -209,27 +211,37 @@ export function CollectPaymentModal({
       // "similar": nothing was written; the saved attempt shows the advisory review below.
       if (!result || result.kind === "busy" || result.kind === "similar") return;
       if (result.kind !== "confirmed") { setError(result.message); return; }
-      confirmedKeyRef.current = result.attempt.key;
-      onSuccess(result.acknowledgment.paymentId!);
+      if (confirmedKeyRef.current !== result.attempt.key) {
+        confirmedKeyRef.current = result.attempt.key;
+        onSuccess(result.acknowledgment.paymentId!);
+      }
       money.consume(result.attempt);
     } catch {
       setError("تعذّر الاتصال بالخادم. أعد المحاولة — لن يُسجَّل السند مرتين.");
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   };
 
   const reconcile = async () => {
+    if (submittingRef.current || busy) return;
+    submittingRef.current = true;
     setBusy(true); setError(null);
     try {
       const result = await money.reconcile();
       if (!result || result.kind === "busy" || result.kind === "similar") return;
       if (result.kind === "retired") { setError(MONEY_RETIRED); return; }
       if (result.kind !== "confirmed") { setError(result.message); return; }
-      confirmedKeyRef.current = result.attempt.key;
-      onSuccess(result.acknowledgment.paymentId!);
+      if (confirmedKeyRef.current !== result.attempt.key) {
+        confirmedKeyRef.current = result.attempt.key;
+        onSuccess(result.acknowledgment.paymentId!);
+      }
       money.consume(result.attempt);
-    } finally { setBusy(false); }
+    } finally {
+      submittingRef.current = false;
+      setBusy(false);
+    }
   };
 
   return (
