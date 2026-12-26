@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { useSession } from "@/components/SessionProvider";
+import { useFullBackupDownloadAccess } from "@/components/settings/useFullBackupDownloadAccess";
 
 /**
  * تصدير البيانات.
@@ -29,6 +30,7 @@ const TABLES: { key: string; label: string; dated: boolean; hint?: string }[] = 
 
 export default function ExportPage() {
   const session = useSession();
+  const canDownloadFullBackup = useFullBackupDownloadAccess(session?.username);
   const isVerifiedOwner = session?.isOwner === true && session?.role === "admin";
   const canExportPatients =
     session?.role === "admin" &&
@@ -54,7 +56,7 @@ export default function ExportPage() {
   );
   const canAccess =
     session?.role === "admin" &&
-    (isVerifiedOwner || canExportPatients || canExportAppointments || canExportVisits || canExportReports);
+    (isVerifiedOwner || canDownloadFullBackup || canExportPatients || canExportAppointments || canExportVisits || canExportReports);
 
   const today = useMemo(() => clinicDateString(new Date(), CLINIC_ZONE_FALLBACK), []);
   const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
@@ -70,7 +72,7 @@ export default function ExportPage() {
         >
           <h1 className="text-base font-black text-navy-950">غير مصرح بالوصول إلى النسخ والتصدير</h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-600">
-            هذه الشاشة محصورة بحساب الإدارة الذي يملك صلاحية التصدير فقط. عند الحاجة يرجى مراجعة مالك النظام.
+            هذه الشاشة محصورة بالحساب الذي يملك صلاحية التصدير أو إذن النسخ الكامل. عند الحاجة يرجى مراجعة مالك النظام.
           </p>
           <div className="mt-4">
             <a
@@ -97,7 +99,7 @@ export default function ExportPage() {
 
       {/* النسخة الكاملة فوق كل شيء: هي وحدها التي تُعيد العيادة إن ضاع كل شيء.
           وملفات CSV تحتها للمراجعة — تُقرأ ولا تُستعاد. */}
-      {canExportPatients ? (
+      {canDownloadFullBackup ? (
         <section className="mb-5 rounded-2xl border-2 border-navy-800 bg-white p-4" aria-label="نسخة كاملة">
           <h2 className="text-sm font-extrabold">نسخة احتياطية كاملة</h2>
           <p className="mt-1 mb-3 text-[11px] font-bold leading-5 text-slate-500">
@@ -119,7 +121,7 @@ export default function ExportPage() {
             * المقطوع لا يستطيع أن يتنكّر كنسخةٍ كاملة. ومن نسي الأرشيف الثاني
             * ظلّ أصلًا ينقصه — هنا لا ينقصه شيء.
             */}
-          {isVerifiedOwner ? (
+          {canDownloadFullBackup ? (
             <div className="mt-3 rounded-xl border-2 border-emerald-600/40 bg-emerald-50/60 p-3">
               <p className="text-xs font-extrabold text-emerald-900">
                 نسخة واحدة تُعِيد كل شيء — البيانات والأشعة معًا

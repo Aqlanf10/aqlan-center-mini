@@ -100,7 +100,8 @@ describe("Delegated Admin UI permission alignment (6 gaps + Owner bypass)", () =
     expect(exportSrc).toContain("canExportAppointments");
     expect(exportSrc).toContain("canExportVisits");
     expect(exportSrc).toContain("canExportReports");
-    expect(exportSrc).toContain("{isVerifiedOwner ? (");
+    expect(exportSrc).toContain("{canDownloadFullBackup ? (");
+    expect(exportSrc).toContain("useFullBackupDownloadAccess(session?.username)");
     expect(backupSrc).toContain("useSession");
     expect(backupSrc).toContain("settings-subpage-denied");
     expect(backupSrc).toContain("{isVerifiedOwner ? <DeviceBackupRestorePanel /> : null}");

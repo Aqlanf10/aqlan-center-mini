@@ -5,10 +5,10 @@
   "generatedOnServerVersion": "18.6",
   "counts": {
     "tables": 218,
-    "columns": 2614,
+    "columns": 2615,
     "constraints": 3354,
     "indexes": 611,
-    "triggers": 201
+    "triggers": 202
   },
   "tables": {
     "agreement_delta_amendments": {
@@ -24040,6 +24040,10 @@
           "type": "text",
           "nullable": false
         },
+        "full_backup_download_grant": {
+          "type": "jsonb",
+          "nullable": true
+        },
         "id": {
           "type": "int4",
           "nullable": false
@@ -24114,6 +24118,12 @@
         }
       },
       "triggers": {
+        "clear_stale_full_backup_grant": {
+          "timing": "BEFORE",
+          "events": [
+            "UPDATE"
+          ]
+        },
         "owner_trashed_user_update_guard": {
           "timing": "BEFORE",
           "events": [

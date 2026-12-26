@@ -50,6 +50,7 @@ describe("unregistered periodontal SQL source contract (SQL never executed)", ()
     expect(files).toContain("0174_staff_revocation_evidence_governance_keys.sql");
     expect(files).toContain("0175_staff_session_logout_revocations.sql");
     expect(files).toContain("0176_owner_user_trash_guard.sql");
+    expect(files).toContain("0177_owner_full_backup_download_grant.sql");
     expect(files).toContain("0146_document_photo_appearance.sql");
     expect(files.filter(name => /^005[12]_/.test(name)).sort()).toEqual(["0051_ortho_treatment_strategy.sql", "0052_ortho_assessment.sql"]);
     expect(readdirSync("migrations")).toContain("0061_invoice_correction_lineage.sql");

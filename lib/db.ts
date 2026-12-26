@@ -12,6 +12,7 @@ import { INVENTORY_PARITY_RUNTIME_MIGRATIONS } from "./inventory-parity-schemas"
 import { ORTHO_PRIVACY_PERMISSIONS_MIGRATION } from "./ortho-privacy-schema";
 import { ORTHO_ADVANCED_WORKSPACE_MIGRATION } from "./ortho-advanced-workspace-schema";
 import { OWNER_CLINICIAN_BINDING_MIGRATION } from "./owner-clinician-binding-schema";
+import { FULL_BACKUP_GRANT_MIGRATION } from "./full-backup-grant-schema";
 import { OWNER_USER_TRASH_GUARD_MIGRATION } from "./owner-user-trash-schema";
 import { ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION } from "./ortho-ceph-single-clinician-schema";
 import { PATIENT_PORTAL_POLICIES_SQL, PATIENT_PORTAL_SECURITY_SQL } from "./patient-portal-security-schema";
@@ -2138,6 +2139,7 @@ export function ensureSchema(): Promise<void> {
       STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION,
       STAFF_SESSION_LOGOUT_REVOCATIONS_MIGRATION,
       OWNER_USER_TRASH_GUARD_MIGRATION,
+      FULL_BACKUP_GRANT_MIGRATION,
     ]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
@@ -17108,6 +17110,10 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
       } else if (table === "patient_families" && typeof row.id === "number" && typeof row.guarantor_patient_id === "number") {
         familyGuarantorLinks.push({ familyId: row.id, patientId: row.guarantor_patient_id });
         yield `${insertStatement(table, columns, { ...row, guarantor_patient_id: null }, columnType, identityInsert)}\n`;
+      } else if (table === "users" && columns.includes("full_backup_download_grant")) {
+        // Delegated export authority must never resurrect from an older backup.
+        // Preserve its immutable audit history; require a fresh owner grant after restore.
+        yield `${insertStatement(table, columns, { ...row, full_backup_download_grant: null }, columnType, identityInsert)}\n`;
       } else if (table === "patients" && typeof row.id === "number" && typeof row.photo_document_id === "number") {
         patientPhotoLinks.push({ patientId: row.id, documentId: row.photo_document_id });
         yield `${insertStatement(table, columns, { ...row, photo_document_id: null }, columnType, identityInsert)}\n`;
@@ -17594,7 +17600,9 @@ export async function insertAuditRow(
     throw new DoctorAuditUnavailable();
   }
   if (
-    (input.action === "user.finance-permissions.update" || input.action === "user.role-permissions.update") &&
+    (input.action === "user.finance-permissions.update" || input.action === "user.role-permissions.update" ||
+      input.action === "user.full-backup-permission.update" || input.action === "backup.full_download" ||
+      input.action === "backup.download") &&
     (result as QueryResult)?.rowCount !== 1
   ) {
     throw new StaffAuditUnavailable();

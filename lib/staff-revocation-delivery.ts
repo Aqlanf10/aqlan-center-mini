@@ -59,7 +59,8 @@ async function drainLocked(client: DbClient, id: number, skipIfAbsent = false) {
         row.revoked.every((k) =>
           ["operateShift", "collectPayments", "createExpenses", "viewPatientLedger", "viewReports", "viewSuppliers", "viewCommissions", "viewReconciliation"].includes(k),
         ));
-    const action = isFinanceKeySet ? "user.finance-permissions.update" : "user.role-permissions.update";
+    const action = row.revoked.length === 1 && row.revoked[0] === "canDownloadFullBackup"
+      ? "user.full-backup-permission.update" : isFinanceKeySet ? "user.finance-permissions.update" : "user.role-permissions.update";
     const changes = Object.fromEntries(row.revoked.map((key) => [key, false]));
     const inserted = await auditInsert(() => client.query<{ id: string }>(
       `INSERT INTO audit_log(action,entity,entity_id,summary,details,actor,actor_role,created_at)

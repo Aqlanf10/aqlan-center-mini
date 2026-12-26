@@ -39,6 +39,8 @@ const INTERNAL: HttpAccess = "internal";
 
 /** المدير وحده. */
 const ADMIN: readonly Role[] = ["admin"];
+// Backup downloads pass this coarse boundary and require an explicit live owner grant in each handler.
+const BACKUP_STAFF: readonly Role[] = ["admin", "reception", "doctor", "cashier", "accountant", "assistant"];
 /** التشغيل السريري اليومي: المدير والاستقبال والطبيب. */
 const CLINIC: readonly Role[] = ["admin", "reception", "doctor"];
 /** مكتب الاستقبال: المدير والاستقبال. */
@@ -100,9 +102,10 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/auth/me": { GET: PUBLIC },
   "/api/auth/password": { POST: ["admin", "reception", "doctor", "assistant", "cashier", "accountant"] },
   "/api/auth/setup": { POST: PUBLIC },
-  "/api/backup": { GET: ADMIN },
-  "/api/backup/documents": { GET: ADMIN },
-  "/api/backup/full": { GET: ADMIN },
+  "/api/backup": { GET: BACKUP_STAFF },
+  "/api/backup/documents": { GET: BACKUP_STAFF },
+  "/api/backup/full": { GET: BACKUP_STAFF },
+  "/api/backup/access": { GET: BACKUP_STAFF },
   "/api/book": { POST: PUBLIC },
   "/api/booking-requests": { GET: FRONT_DESK },
   "/api/booking-requests/[id]": { PATCH: FRONT_DESK },
@@ -363,6 +366,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/staff-access/[id]/finance": { GET: ADMIN, PATCH: ADMIN },
   "/api/staff-access/[id]/module-visibility": { GET: ADMIN, PATCH: ADMIN },
   "/api/staff-access/[id]/role-grants": { GET: ADMIN, PATCH: ADMIN },
+  "/api/staff-access/[id]/backup-download": { GET: ADMIN, PATCH: ADMIN },
   "/api/users": { GET: ADMIN, POST: ADMIN },
   "/api/users/[id]": { PATCH: ADMIN },
   "/api/users/[id]/suspension": { GET: ADMIN, POST: ADMIN },

@@ -113,6 +113,23 @@ describe("TD-04: كل دور غائب عن المصفوفة مرفوضٌ فعل�
   }, 600_000);
 });
 
+describe("Full backup download requires the owner's explicit dedicated grant", () => {
+  it("denies all non-owner roles without a grant at the built HTTP boundary", async () => {
+    for (const role of ROLES) {
+      // The harness's admin can be a verified owner; verify its owner state before asserting denial.
+      if (role === "admin") {
+        const who = await fetch(baseUrl + "/api/auth/me", { headers: { Cookie: sessions[role] } });
+        const me = await who.json();
+        if (me.isOwner === true) continue;
+      }
+      for (const route of ["/api/backup", "/api/backup/full", "/api/backup/documents"]) {
+        const res = await send(route, "GET", sessions[role]);
+        expect(res.status, role + " " + route).toBe(403);
+      }
+    }
+  });
+});
+
 describe("TD-04: المجهول وجلسة البوابة لا يفتحان مسار طاقم", () => {
   it("بلا جلسة ⇒ 401/403 على كل مسار غير عام (الطاقم والبوابة والوسائط والخطافات والداخلي)", async () => {
     const leaks: string[] = [];
