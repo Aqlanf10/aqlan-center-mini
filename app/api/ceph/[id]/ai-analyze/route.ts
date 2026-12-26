@@ -5,6 +5,7 @@ import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import { getCephStudy } from "@/lib/db";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
+import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +60,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       wantsWrite ? "write" : "read",
     ))
   ) {
+    return forbidden();
+  }
+
+  // Keep the explicit AI permission denial even though no AI request can run.
+  if (body.useAiChat === true && !(await hasLiveStaffRolePermission(session, "canUseAiChat").catch(() => false))) {
     return forbidden();
   }
 

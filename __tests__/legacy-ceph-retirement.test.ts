@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => {
   const write = vi.fn();
   return {
     requireSession: vi.fn(),
+    hasLiveStaffRolePermission: vi.fn(),
+    aiChat: vi.fn(),
     canAccessPatient: vi.fn(),
     getCephStudy: vi.fn(),
     listPatientCephAnalyses: vi.fn(),
@@ -11,6 +13,8 @@ const mocks = vi.hoisted(() => {
   };
 });
 vi.mock("@/lib/session", () => ({ requireSession: mocks.requireSession }));
+vi.mock("@/lib/staff-role-permissions-server", () => ({ hasLiveStaffRolePermission: mocks.hasLiveStaffRolePermission }));
+vi.mock("@/lib/ai", () => ({ aiChat: mocks.aiChat }));
 vi.mock("@/lib/patient-access", () => ({ canAccessPatient: mocks.canAccessPatient }));
 vi.mock("@/lib/db", () => ({
   getCephStudy: mocks.getCephStudy,
@@ -48,6 +52,7 @@ function req(method: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.requireSession.mockResolvedValue(session);
+  mocks.hasLiveStaffRolePermission.mockResolvedValue(true);
   mocks.canAccessPatient.mockResolvedValue(true);
   mocks.getCephStudy.mockResolvedValue(study);
   mocks.listPatientCephAnalyses.mockResolvedValue([study.analysis]);
@@ -71,6 +76,22 @@ describe("legacy Ceph archive is immutable at every former mutation route", () =
   it.each(mutations)("%s retains patient-scope denial", async (_name, method, route, id) => {
     mocks.canAccessPatient.mockResolvedValue(false);
     expect((await route(req(method), params(id))).status).toBe(403);
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("explicit AI grant=%s never calls provider or writes", async allowed => {
+    mocks.hasLiveStaffRolePermission.mockResolvedValue(allowed);
+    const request = new Request("http://localhost/api/synthetic", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "generate-diagnosis", useAiChat: true, save: true }) });
+    const res = await ai(request, params("8"));
+    expect(res.status).toBe(allowed ? 410 : 403);
+    expect(mocks.hasLiveStaffRolePermission).toHaveBeenCalledWith(session, "canUseAiChat");
+    expect(mocks.aiChat).not.toHaveBeenCalled();
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
+  it("fails closed if the explicit AI permission lookup fails", async () => {
+    mocks.hasLiveStaffRolePermission.mockRejectedValue(new Error("permission unavailable"));
+    const request = new Request("http://localhost/api/synthetic", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ useAiChat: true }) });
+    expect((await ai(request, params("8"))).status).toBe(403);
+    expect(mocks.aiChat).not.toHaveBeenCalled();
     expect(mocks.write).not.toHaveBeenCalled();
   });
   it("retains the archived detail and list with original stamped measurements and access guard", async () => {
