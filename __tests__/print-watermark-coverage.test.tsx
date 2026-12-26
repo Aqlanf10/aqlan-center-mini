@@ -37,6 +37,15 @@ describe("one shared print-document watermark across all paper families", () => 
     expect(css).toContain("top: min(50%, 66mm)"); expect(css).toContain("top: min(50%, 97mm)");
     expect(css).not.toMatch(/@page[^}]*size:\s*A[56]/);
   });
+  it("keeps statement watermark independent of table row count in preview and print", () => {
+    const css = source("components/print-document.css");
+    const statement = '.print-root :is(.statement-sheet, .sheet-report[data-report="patient-statement"])';
+    expect(css).toContain(`body:has(${statement}) > .print-document-watermark[data-logo-state="ready"]`);
+    expect(css).toContain(`body:has(.print-brand-header):has(${statement}) > .print-document-watermark`);
+    expect(css.match(/width: 106mm; height: 90mm;/g)).toHaveLength(2);
+    expect(css).toContain(`${statement} .print-table-watermark { display: none; }`);
+    expect(source("app/print/print.css")).not.toContain(".statement-sheet .print-logo");
+  });
   it("protects original QR, stored signature, and clinical pixels above decoration", () => {
     const css = source("components/print-document.css");
     expect(css).toContain(".print-watermark-protected, .sign-row, .print-document-signatures, [data-signature-img]");

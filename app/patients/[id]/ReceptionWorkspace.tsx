@@ -614,6 +614,10 @@ function ReceptionAccountTab({
   onPaymentConfirmedDuringRevoke?: (paymentId: number) => void;
 }) {
   const [version, setVersion] = useState(0);
+  // The detailed ledger owns its own reads after ledger-local writes. Only a
+  // mutation from this tab (or a parent refresh) invalidates those reads.
+  const [externalLedgerVersion, setExternalLedgerVersion] = useState(0);
+  const ledgerReadVersion = ledgerVersion + externalLedgerVersion;
   const [choice, setChoice] = useState("");
   const [receipt, setReceipt] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
@@ -676,12 +680,17 @@ function ReceptionAccountTab({
     }
   }, [open, liveCanCollect, collectPending, onCollectionAccessClosed]);
 
-  const refresh = useCallback(() => {
+  const refreshSummary = useCallback(() => {
     setOpen(false);
     setChoice("");
     setVersion((value) => value + 1);
     onMoneyChanged();
   }, [onMoneyChanged]);
+
+  const refresh = useCallback(() => {
+    refreshSummary();
+    setExternalLedgerVersion((value) => value + 1);
+  }, [refreshSummary]);
 
   const canSeeLedger =
     perms.canViewPatientPayments || perms.canViewInvoices || perms.canCollectPayments || perms.canViewPlans;
@@ -998,7 +1007,8 @@ function ReceptionAccountTab({
               receptionSchedules
               receptionCanCollect={liveCanCollect}
               receptionCanPrintOwnReceipts={liveCanPrintOwn}
-              onClinicalChange={refresh}
+              bookingVersion={ledgerReadVersion}
+              onClinicalChange={refreshSummary}
             />
           )}
         </section>
@@ -1007,9 +1017,9 @@ function ReceptionAccountTab({
       {canSeeLedger && (
         <PatientLedger
           patientId={patient.id}
-          bookingVersion={ledgerVersion}
+          bookingVersion={ledgerReadVersion}
           onNavigationGuardChange={onRegisterGuard}
-          onClinicalChange={refresh}
+          onClinicalChange={refreshSummary}
         />
       )}
     </div>

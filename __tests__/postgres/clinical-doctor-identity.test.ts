@@ -131,6 +131,79 @@ async function plan(patientId: number, rule: BillingRule, included = false) {
   return (await q<{ id: number }>(`SELECT id FROM plan_items WHERE plan_id = $1`, [result.planId]))[0].id;
 }
 
+describe("transactional draft-note audit", () => {
+  const actor = { actor: "synthetic-draft-doctor", actorRole: "doctor" };
+  const auditRows = (visitId: number) => q(
+    `SELECT action, entity, entity_id, actor, actor_role, details, summary
+       FROM audit_log WHERE entity = 'visit' AND entity_id = $1 AND action = 'visit.draft_notes_update'
+       ORDER BY id`,
+    [String(visitId)],
+  );
+
+  it("attributes a real notes-only change without storing the note; no-op and signed saves add nothing", async () => {
+    const p = await patient(), v = await visit(p, []);
+    const change = { ...notes("Original"), diagnosis: "SYNTHETIC_CLINICAL_TEXT_NOT_IN_AUDIT", auditActor: actor };
+    expect(await db.saveClinicalNotes({ visitId: v, ...change })).toBe(true);
+    expect(await q(`SELECT diagnosis FROM visits WHERE id = $1`, [v]))
+      .toEqual([{ diagnosis: change.diagnosis }]);
+    const events = await auditRows(v);
+    expect(events).toEqual([{
+      action: "visit.draft_notes_update", entity: "visit", entity_id: String(v),
+      actor: actor.actor, actor_role: actor.actorRole, details: { الحقول_المعدلة: ["diagnosis"] },
+      summary: "تحديث توثيق مسودة الزيارة",
+    }]);
+    expect(JSON.stringify(events)).not.toContain(change.diagnosis);
+    expect(await db.saveClinicalNotes({ visitId: v, ...change })).toBe(true);
+    expect(await auditRows(v)).toEqual(events);
+    expect((await sign(v)).reason).toBeNull();
+    expect(await db.saveClinicalNotes({ visitId: v, ...change, diagnosis: "Not saved" })).toBe(false);
+    expect(await auditRows(v)).toEqual(events);
+  });
+
+  it("uses the combined notes/procedures transaction and rolls back both note and event on a later plan failure", async () => {
+    const p = await patient(), v = await visit(p, [procedure()]);
+    const before = await clinicalState(p);
+    const change = { ...notes("Original", doctorB), diagnosis: "SYNTHETIC_COMBINED_NOTE", auditActor: actor };
+    await expect(db.setVisitProcedures({
+      visitId: v, clinicalNotes: change, procedures: [procedure({ planItemId: 2147483647 })],
+    })).rejects.toBeInstanceOf(db.ClinicalPlanConflict);
+    expect(await clinicalState(p)).toEqual(before);
+    expect(await auditRows(v)).toEqual([]);
+    expect(await db.setVisitProcedures({ visitId: v, clinicalNotes: change, procedures: [procedure()] })).toBe(true);
+    expect(await q(`SELECT diagnosis, doctor_id FROM visits WHERE id = $1`, [v]))
+      .toEqual([{ diagnosis: change.diagnosis, doctor_id: doctorB }]);
+    const events = await auditRows(v);
+    expect(events).toEqual([expect.objectContaining({
+      actor: actor.actor, actor_role: "doctor",
+      details: { الحقول_المعدلة: ["diagnosis", "doctorId"] },
+    })]);
+    expect(JSON.stringify(events)).not.toContain(change.diagnosis);
+  });
+
+  it("fails closed even if the audit insertion is suppressed; no clinical mutation escapes", async () => {
+    const p = await patient(), v = await visit(p, [procedure()]);
+    const before = await clinicalState(p);
+    await q(`CREATE FUNCTION test_suppress_draft_note_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.action = 'visit.draft_notes_update' THEN RETURN NULL; END IF;
+        RETURN NEW;
+      END $$`);
+    await q(`CREATE TRIGGER test_suppress_draft_note_audit BEFORE INSERT ON audit_log
+      FOR EACH ROW EXECUTE FUNCTION test_suppress_draft_note_audit()`);
+    try {
+      const change = { ...notes("Not committable"), auditActor: actor };
+      await expect(db.saveClinicalNotes({ visitId: v, ...change })).rejects.toThrow("Visit draft-notes audit unavailable");
+      await expect(db.setVisitProcedures({ visitId: v, clinicalNotes: change, procedures: [] }))
+        .rejects.toThrow("Visit draft-notes audit unavailable");
+      expect(await clinicalState(p)).toEqual(before);
+      expect(await auditRows(v)).toEqual([]);
+    } finally {
+      await q(`DROP TRIGGER test_suppress_draft_note_audit ON audit_log`);
+      await q(`DROP FUNCTION test_suppress_draft_note_audit()`);
+    }
+  });
+});
+
 describe("explicit clinical doctor identity on save", () => {
   it.each(["supplier", "lab"] as const)("rejects explicit %s without changing notes, currency, or any saved procedure", async (kind) => {
     const p = await patient(), v = await visit(p, [procedure()]);

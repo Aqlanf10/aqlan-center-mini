@@ -500,6 +500,19 @@ describe("Concept 1 ReceptionWorkspace UI & owner moduleVisibility guardrails", 
     expect(src).toContain('data-testid="reception-tab-module-hidden"');
   });
 
+  it("invalidates both detailed account paths after upper-account writes without remounting the ledger", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const ws = readFileSync(resolve(process.cwd(), "app/patients/[id]/ReceptionWorkspace.tsx"), "utf8");
+    const ledger = readFileSync(resolve(process.cwd(), "components/PatientLedger.tsx"), "utf8");
+    expect(ws).toContain("const ledgerReadVersion = ledgerVersion + externalLedgerVersion;");
+    expect(ws).toContain("setExternalLedgerVersion((value) => value + 1);");
+    expect(ws.match(/bookingVersion=\{ledgerReadVersion\}/g)).toHaveLength(2);
+    expect(ws.match(/onClinicalChange=\{refreshSummary\}/g)).toHaveLength(2);
+    expect(ledger).toContain("refreshKey={bookingVersion ?? patientId}");
+    expect(ledger).toContain("key={scope} bookingVersion={bookingVersion}");
+  });
+
   it("never lets ?checkoutVisit= bypass owner moduleVisibility for today or finance", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
