@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isSafeKey, storageKey } from "./storage";
 
@@ -126,4 +126,101 @@ export async function removeFileByKey(key: string): Promise<boolean> {
     return false;
   }
 }
+
+export interface FileKeyStat {
+  readonly exists: boolean;
+  readonly sizeBytes: number;
+}
+
+/** فحص وجود وحجم الملف الفعلي على القرص بمفتاحه الآمن داخل DOCUMENTS_DIR فقط. */
+export async function statFileByKey(key: string): Promise<FileKeyStat> {
+  if (!isSafeKey(key)) return { exists: false, sizeBytes: 0 };
+  const directory = configuredDirectory();
+  if (!directory) return { exists: false, sizeBytes: 0 };
+  try {
+    const info = await stat(/*turbopackIgnore: true*/ join(/*turbopackIgnore: true*/ directory, key));
+    if (!info.isFile()) return { exists: false, sizeBytes: 0 };
+    return { exists: true, sizeBytes: Number(info.size) };
+  } catch {
+    return { exists: false, sizeBytes: 0 };
+  }
+}
+
+export interface StagedFileRemoval {
+  readonly key: string;
+  readonly originalPath: string;
+  readonly stagedPath: string;
+  readonly sizeBytes: number;
+  readonly directory: string;
+}
+
+export type StageRemoveFileResult =
+  | { readonly status: "staged"; readonly staged: StagedFileRemoval }
+  | { readonly status: "missing" };
+
+/**
+ * المرحلة الأولى من الحذف النهائي الآمن (2-Phase):
+ * تُثبّت صلاحية الكتابة والحذف داخل `DOCUMENTS_DIR` عبر نقل ذرّي داخل نفس النظام
+ * (`rename`) قبل اعتماد معاملة قاعدة البيانات. إن تعذّر النقل (قرص للقراءة فقط أو عطل I/O)
+ * يُرمى الخطأ فتُتراجع معاملة قاعدة البيانات دون ترك أي مرجع مكسور.
+ */
+export async function stageRemoveFileByKey(key: string): Promise<StageRemoveFileResult> {
+  if (!isSafeKey(key)) {
+    throw new Error("invalid_storage_key");
+  }
+  const directory = configuredDirectory();
+  if (!directory) {
+    throw new Error("storage_not_configured");
+  }
+  const originalPath = join(/*turbopackIgnore: true*/ directory, key);
+  let sizeBytes = 0;
+  try {
+    const info = await stat(/*turbopackIgnore: true*/ originalPath);
+    if (!info.isFile()) return { status: "missing" };
+    sizeBytes = Number(info.size);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") return { status: "missing" };
+    throw error;
+  }
+
+  const stagedPath = `${originalPath}.purging-${randomUUID()}`;
+  await rename(/*turbopackIgnore: true*/ originalPath, /*turbopackIgnore: true*/ stagedPath);
+  return {
+    status: "staged",
+    staged: {
+      key,
+      originalPath,
+      stagedPath,
+      sizeBytes,
+      directory,
+    },
+  };
+}
+
+/** التراجع الذرّي عن المرحلة الأولى إذا فشلت معاملة قاعدة البيانات قبل COMMIT. */
+export async function rollbackStagedRemoval(staged: StagedFileRemoval): Promise<void> {
+  try {
+    await rename(/*turbopackIgnore: true*/ staged.stagedPath, /*turbopackIgnore: true*/ staged.originalPath);
+  } catch {
+    // Best effort: if already rolled back or moved, do not mask original DB error.
+  }
+}
+
+/**
+ * المرحلة الثانية بعد نجاح COMMIT في قاعدة البيانات:
+ * إزالة الملف المُرحَّل نهائيًا وتنظيف المجلدات الفرعية الفارغة فقط (دون لمس DOCUMENTS_DIR).
+ */
+export async function commitStagedRemoval(staged: StagedFileRemoval): Promise<void> {
+  await rm(/*turbopackIgnore: true*/ staged.stagedPath, { force: true });
+  const level2 = dirname(staged.originalPath);
+  const level1 = dirname(level2);
+  if (level2 !== staged.directory && level2.startsWith(staged.directory)) {
+    await rmdir(/*turbopackIgnore: true*/ level2).catch(() => {});
+  }
+  if (level1 !== staged.directory && level1.startsWith(staged.directory)) {
+    await rmdir(/*turbopackIgnore: true*/ level1).catch(() => {});
+  }
+}
+
 
