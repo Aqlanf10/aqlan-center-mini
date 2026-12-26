@@ -81,6 +81,139 @@ it("saves both cases as their treating doctor and reopens their distinct histori
   } finally { await page.context().close(); }
 }, 90_000);
 
+it("queues Arabic typing during a slow PUT without losing focus, cursor, text or case revision", async () => {
+  const { patient, a, b } = await patientCases(), page = await doctorPage();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const endpoint = baseUrl + workspacePath(patient, b);
+  const revisions: number[] = [];
+  try {
+    await page.route(endpoint, async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      const { expectedRevision } = route.request().postDataJSON();
+      revisions.push(expectedRevision);
+      if (revisions.length === 1) await gate;
+      await route.continue();
+    });
+    await page.goto(patientUrl(patient, "questionnaire"));
+    const field = complaint(page);
+    await field.waitFor();
+    const initial = "ملاحظة اختبار";
+    await field.fill(initial);
+    await expect.poll(() => revisions).toEqual([0]);
+    expect(await field.isEnabled()).toBe(true);
+    expect(await switcher(page).isDisabled()).toBe(true);
+    const documentToken = randomUUID();
+    await page.evaluate(token => { document.documentElement.dataset.autosaveTest = token; }, documentToken);
+    await field.focus();
+    await field.evaluate(el => (el as HTMLInputElement).setSelectionRange(0, 0));
+    await page.keyboard.insertText("جديدة ");
+    const latest = "جديدة " + initial;
+    expect(await field.inputValue()).toBe(latest);
+    expect(await field.evaluate(el => el === document.activeElement)).toBe(true);
+    const caret = await field.evaluate(el => (el as HTMLInputElement).selectionStart);
+    // A pending PUT must serialize later edits, not send using stale revision.
+    await page.waitForTimeout(850);
+    expect(revisions).toEqual([0]);
+    const first = page.waitForResponse(r => r.request().method() === "PUT" && r.url() === endpoint);
+    release();
+    expect((await first).status()).toBe(200);
+    await expect.poll(() => revisions).toEqual([0, 1]);
+    expect(await field.inputValue()).toBe(latest);
+    expect(await field.evaluate(el => el === document.activeElement)).toBe(true);
+    expect(await field.evaluate(el => (el as HTMLInputElement).selectionStart)).toBe(caret);
+    await page.getByText("تم الحفظ", { exact: true }).waitFor();
+    expect(await page.evaluate(() => document.documentElement.dataset.autosaveTest)).toBe(documentToken);
+    expect(await field.inputValue()).toBe(latest);
+    expect(await field.evaluate(el => (el as HTMLInputElement).selectionStart)).toBe(caret);
+    expect(await switcher(page).isEnabled()).toBe(true);
+
+    const persisted = await authedGet(workspacePath(patient, b), h.sessions.doctorA);
+    expect(persisted.status).toBe(200);
+    expect((await persisted.json()).workspace).toMatchObject({
+      orthoCaseId: b, revision: 2, questionnaire: { chiefComplaint: latest },
+    });
+    const other = await authedGet(workspacePath(patient, a), h.sessions.doctorA);
+    expect((await other.json()).workspace).toMatchObject({ orthoCaseId: a, revision: 0 });
+    await page.reload();
+    await expect.poll(() => complaint(page).inputValue()).toBe(latest);
+  } finally { release(); await page.context().close(); }
+}, 90_000);
+
+it("keeps newer edits after a network failure and retries on Save Now without a duplicate revision", async () => {
+  const { patient, b } = await patientCases(), page = await doctorPage();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const endpoint = baseUrl + workspacePath(patient, b);
+  const revisions: number[] = [];
+  try {
+    await page.route(endpoint, async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      revisions.push(route.request().postDataJSON().expectedRevision);
+      if (revisions.length === 1) { await gate; return route.abort("failed"); }
+      await route.continue();
+    });
+    await page.goto(patientUrl(patient, "questionnaire"));
+    const field = complaint(page);
+    await field.waitFor();
+    await field.fill("ملاحظة");
+    await expect.poll(() => revisions).toEqual([0]);
+    await page.keyboard.insertText(" قبل انقطاع الاتصال");
+    release();
+    await page.getByRole("alert").filter({ hasText: "تعديلاتك غير المحفوظة باقية" }).waitFor();
+    expect(await field.inputValue()).toBe("ملاحظة قبل انقطاع الاتصال");
+    await page.keyboard.insertText(" وبعده");
+    expect(await field.inputValue()).toBe("ملاحظة قبل انقطاع الاتصال وبعده");
+    await page.waitForTimeout(850);
+    expect(revisions).toEqual([0]); // no ambiguous automatic retry
+    expect(await switcher(page).isDisabled()).toBe(true);
+    const result = await savedEdit(page, patient, b, () => page.getByRole("button", { name: "حفظ الآن", exact: true }).click());
+    expect(result).toMatchObject({ revision: 1, questionnaire: { chiefComplaint: "ملاحظة قبل انقطاع الاتصال وبعده" } });
+    await page.getByText("تم الحفظ", { exact: true }).waitFor();
+    expect(revisions).toEqual([0, 0]); // only the second request could reach PostgreSQL
+    expect(await switcher(page).isEnabled()).toBe(true);
+    await page.reload();
+    await expect.poll(() => complaint(page).inputValue()).toBe("ملاحظة قبل انقطاع الاتصال وبعده");
+  } finally { release(); await page.context().close(); }
+}, 90_000);
+
+it("preserves the visible unsaved draft on a concurrent revision conflict and never rebases a 409", async () => {
+  const { patient, b } = await patientCases(), page = await doctorPage();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const endpoint = baseUrl + workspacePath(patient, b);
+  const revisions: number[] = [];
+  try {
+    await page.route(endpoint, async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      revisions.push(route.request().postDataJSON().expectedRevision);
+      await gate; await route.continue();
+    });
+    await page.goto(patientUrl(patient, "questionnaire"));
+    const field = complaint(page);
+    await field.waitFor();
+    await field.fill("المسودة المحلية");
+    await expect.poll(() => revisions).toEqual([0]);
+    await page.keyboard.insertText(" الجديدة");
+    const other = await authedMutation(workspacePath(patient, b), h.sessions.doctorA, "PUT", JSON.stringify({
+      expectedRevision: 0, workspace: { orthoCaseId: b, orthoCoreCase: { chiefComplaintPatientWords: "تعديل متزامن" } },
+    }));
+    expect(other.status).toBe(200);
+    const response = page.waitForResponse(r => r.request().method() === "PUT" && r.url() === endpoint);
+    release();
+    expect((await response).status()).toBe(409);
+    await page.getByRole("alert").filter({ hasText: "تعديلاتك غير المحفوظة باقية" }).waitFor();
+    expect(await field.inputValue()).toBe("المسودة المحلية الجديدة");
+    expect(await switcher(page).isDisabled()).toBe(true);
+    await page.waitForTimeout(850);
+    expect(revisions).toEqual([0]);
+    const persisted = await authedGet(workspacePath(patient, b), h.sessions.doctorA);
+    expect((await persisted.json()).workspace).toMatchObject({
+      revision: 1, orthoCoreCase: { chiefComplaintPatientWords: "تعديل متزامن" },
+    });
+  } finally { release(); await page.context().close(); }
+}, 90_000);
+
 it("preserves a case's saved media while optional documents are delayed and its questionnaire is edited", async () => {
   const { patient, b } = await patientCases(), page = await doctorPage();
   let release!: () => void;

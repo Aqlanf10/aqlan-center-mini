@@ -3,7 +3,7 @@ import { isAdmin } from "./roles";
 import { classifyStaffPermissionEnvelope } from "./staff-permission-envelope";
 import { withDefaults, type SettingsMap } from "./settings";
 import { readSessionPayload } from "./session";
-import { sessionCredentialVersion } from "./auth";
+import { sessionCredentialVersion, sessionRevocationKey } from "./auth";
 
 /**
  * الطبقة القرائية الحصرية لنظام النسخ الاحتياطي — هنا سبب أن «لا كتابة في
@@ -99,8 +99,9 @@ export async function requireBackupAdminReadOnly(): Promise<BackupAdminAuthResul
     const { rows } = await getPool().query<BackupUserRow>(
       `SELECT id, username, password_hash, role, is_active, party_id, permissions
          FROM users
-        WHERE id = $1`,
-      [payload.userId],
+        WHERE id = $1
+          AND NOT EXISTS (SELECT 1 FROM staff_session_logout_revocations WHERE session_key = $2)`,
+      [payload.userId, sessionRevocationKey(payload)],
     );
     userRow = rows[0] ?? null;
   } catch {

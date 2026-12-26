@@ -35,3 +35,10 @@ export function staffSessionCookieSecure(hostHeader: string | null | undefined):
     || hostname === "[::1]"
   );
 }
+
+/** undefined = cookie transport; null = explicitly selected but empty Bearer. */
+export function staffBearerToken(authorization: string | null | undefined): string | null | undefined {
+  const value = authorization?.trim() ?? "";
+  if (!/^bearer(?:\s|$)/i.test(value)) return undefined;
+  return value.slice(6).trim() || null;
+}

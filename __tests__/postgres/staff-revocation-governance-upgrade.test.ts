@@ -7,7 +7,7 @@ it("numbered upgrade 0173 to 0174 preserves previous emergency evidence, receipt
   const fixture = await openBackupTimestampFixture(process.env);
   try {
     const pool = fixture.source;
-    const files = await loadMigrationFiles();
+    const files = (await loadMigrationFiles()).filter(file => file.version <= "0174");
     const previous = files.filter(file => file.version < "0174");
     expect(previous.at(-1)?.version).toBe("0173");
     await migrate(pool, { apply: true, files: previous });

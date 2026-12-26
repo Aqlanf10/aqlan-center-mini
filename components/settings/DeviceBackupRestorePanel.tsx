@@ -2,6 +2,7 @@
 
 import { deviceArchiveChunkEnd, splitDeviceArchive } from "@/lib/restore/device-archive-container";
 import { useEffect, useRef, useState } from "react";
+import { useSession } from "@/components/SessionProvider";
 
 const endpoint = "/api/settings/backup/device-restore";
 type Status = {
@@ -31,6 +32,8 @@ function requestAction(action: string, data: Record<string, unknown>): Promise<S
 }
 
 export function DeviceBackupRestorePanel() {
+  const session = useSession();
+  const isVerifiedOwner = session?.role === "admin" && session?.isOwner === true;
   const [status, setStatus] = useState<Status | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -40,6 +43,7 @@ export function DeviceBackupRestorePanel() {
   const input = useRef<HTMLInputElement>(null);
 
   async function refresh() {
+    if (!isVerifiedOwner) { setStatus(null); return; }
     const response = await fetch(endpoint, { cache: "no-store" });
     if ([401, 403].includes(response.status)) { setStatus(null); return; }
     const next = await getStatus(response);
@@ -47,6 +51,7 @@ export function DeviceBackupRestorePanel() {
   }
 
   useEffect(() => {
+    if (!isVerifiedOwner) { setStatus(null); return; }
     let live = true;
     const check = async () => {
       try {
@@ -59,7 +64,7 @@ export function DeviceBackupRestorePanel() {
     void check();
     const timer = status?.phase === "restoring" ? setInterval(() => void check(), 4000) : undefined;
     return () => { live = false; clearInterval(timer); };
-  }, [status?.phase]);
+  }, [isVerifiedOwner, status?.phase]);
 
   async function upload() {
     if (!file || !status?.chunkBytes || !confirmed || busy) return;

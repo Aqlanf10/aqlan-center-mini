@@ -221,6 +221,10 @@ export async function* backupSnapshotSqlLines(pool: Queryable): AsyncGenerator<s
       } else if (table === "patient_families" && typeof row.id === "number" && typeof row.guarantor_patient_id === "number") {
         familyGuarantorLinks.push({ familyId: row.id, patientId: row.guarantor_patient_id });
         yield `${insertStatement(table, columns, { ...row, guarantor_patient_id: null }, columnType, identityInsert)}\n`;
+      } else if (table === "users" && columns.includes("full_backup_download_grant")) {
+        // Delegated export authority must never resurrect from an older backup.
+        // Preserve its immutable audit history; require a fresh owner grant after restore.
+        yield `${insertStatement(table, columns, { ...row, full_backup_download_grant: null }, columnType, identityInsert)}\n`;
       } else if (table === "patients" && typeof row.id === "number" && typeof row.photo_document_id === "number") {
         patientPhotoLinks.push({ patientId: row.id, documentId: row.photo_document_id });
         yield `${insertStatement(table, columns, { ...row, photo_document_id: null }, columnType, identityInsert)}\n`;

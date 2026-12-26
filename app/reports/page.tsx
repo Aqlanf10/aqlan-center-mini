@@ -207,8 +207,12 @@ export default function ReportsPage() {
   const session = useSession();
   const sessionRole = session?.role;
   const sessionUsername = session?.username;
-  /* صلاحيات المحاسب الدقيقة — تقارير العمولات تتبع «viewCommissions» كما في الخادم. */
-  const viewCommissions = session?.permissions?.financeAccess?.viewCommissions !== false;
+  const isVerifiedOwner = sessionRole === "admin" && session?.isOwner === true;
+  /* صلاحيات المحاسب والمدير المفوّض — تقارير العمولات تتبع «viewCommissions» / «canViewCommissions» كما في الخادم. */
+  const viewCommissions =
+    sessionRole === "admin"
+      ? isVerifiedOwner || session?.effectivePermissions?.canViewCommissions !== false
+      : session?.permissions?.financeAccess?.viewCommissions !== false;
   const admin = sessionRole === "admin";
   const [section, setSection] = useState<SectionId>("operational");
   const [reportId, setReportId] = useState<string>("visits");
@@ -250,12 +254,27 @@ export default function ReportsPage() {
     sessionRole !== "accountant" || session?.permissions?.financeAccess?.viewReports !== false;
   const canAdminFinancialReports =
     sessionRole !== "admin" ||
-    session?.isOwner === true ||
+    isVerifiedOwner ||
     session?.effectivePermissions?.canViewFinancialReports !== false;
+  const canOperationalReports =
+    sessionRole === "admin"
+      ? isVerifiedOwner || session?.effectivePermissions?.canViewOperationalReports !== false
+      : canReceptionOpsReports && canAccountantReports;
+  const canClinicFinanceReconciliation =
+    sessionRole === "admin"
+      ? isVerifiedOwner || session?.effectivePermissions?.canViewClinicFinance !== false
+      : session?.permissions?.financeAccess?.viewReconciliation !== false;
+  const canSupplierPartiesLink =
+    sessionRole === "admin"
+      ? isVerifiedOwner ||
+        session?.effectivePermissions?.canManageSupplierFinance !== false ||
+        session?.effectivePermissions?.canViewClinicFinance !== false
+      : session?.permissions?.financeAccess?.viewSuppliers !== false;
+  const canLoadReportCenter = canReceptionOpsReports && canAccountantReports && canAdminFinancialReports;
 
   const visibleSections = useMemo(
     () => {
-      if (!canReceptionOpsReports || !canAccountantReports || !canAdminFinancialReports) {
+      if (!canLoadReportCenter) {
         return [];
       }
       return SECTIONS
@@ -265,7 +284,7 @@ export default function ReportsPage() {
         }))
         .filter((item) => item.reports.length > 0);
     },
-    [sessionRole, viewCommissions, canReceptionOpsReports, canAccountantReports, canAdminFinancialReports],
+    [sessionRole, viewCommissions, canLoadReportCenter],
   );
 
   const currentReport = useMemo(
@@ -329,6 +348,7 @@ export default function ReportsPage() {
 
   // خيارات الفلاتر مرة واحدة.
   useEffect(() => {
+    if (!sessionRole || !canLoadReportCenter) return;
     let cancelled = false;
     (async () => {
       try {
@@ -341,7 +361,7 @@ export default function ReportsPage() {
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [sessionRole, canLoadReportCenter]);
 
   // أول تقرير يُحمَّل من الرابط إن كان محددًا، وإلا من الافتراضي.
   // هذا يجعل مركز التقارير قابلًا للربط المباشر من المالية/الطبيب/المختبر،
@@ -357,7 +377,7 @@ export default function ReportsPage() {
     drillSourceRef.current = null;
     // انتظر معرفة الدور قبل أول طلب: الاستقبال لا يجب أن يبدأ بطلب تقرير مالي
     // محجوب ثم يرى 403 لحظة فتح مركز التقارير.
-    if (!sessionRole) return;
+    if (!sessionRole || !canLoadReportCenter) return;
 
     const allowedSections = SECTIONS
       .map((item) => ({
@@ -402,7 +422,7 @@ export default function ReportsPage() {
     const url = new URL(window.location.href);
     window.history.replaceState(null, "", `${url.pathname}?${canonical.toString()}`);
     void load(initialTarget, initialState, initialSection.id, () => setPatientDrill(initialDrill));
-  }, [admin, load, sessionRole, sessionUsername, viewCommissions]);
+  }, [admin, canLoadReportCenter, load, sessionRole, sessionUsername, viewCommissions]);
 
   function patchFilters(patch: Partial<FilterState>) {
     setFilters((current) => ({ ...current, ...patch }));
@@ -481,20 +501,41 @@ export default function ReportsPage() {
             ? "تقارير تشغيلية لمتابعة المواعيد والحضور والزيارات، مع طباعة وتصدير موحد."
             : "فلاتر موحدة، أرقام قابلة للنقر، وطباعة واحدة لكل التقارير"
         }
-        links={sessionRole === "reception" ? [] : financeLinks("/reports")}
+        links={
+          sessionRole === "reception"
+            ? []
+            : financeLinks(
+                "/reports",
+                session
+                  ? {
+                      role: session.role,
+                      isOwner: session.isOwner,
+                      effectivePermissions: session.effectivePermissions,
+                      financeAccess: session.permissions?.financeAccess,
+                    }
+                  : null,
+              )
+        }
       >
         <div className="flex flex-wrap gap-1.5">
-          {([
-            { id: "collections", label: "حركة التحصيل اليومية" },
-            { id: "daily-outflow", label: "حركة الخرج اليومية" },
-            { id: "expense-payees", label: "المصروفات حسب المستفيد والبند" },
-          ] as const).filter(item => reportVisibleToRole(sessionRole, item.id, { viewCommissions })).map(item => (
-            <a key={item.id} href={`/reports?section=financial&report=${item.id}&preset=today`}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50">
-              {item.label}
-            </a>
-          ))}
-          {sessionRole === "admin" ? (
+          {canLoadReportCenter
+            ? ([
+                { id: "collections", label: "حركة التحصيل اليومية" },
+                { id: "daily-outflow", label: "حركة الخرج اليومية" },
+                { id: "expense-payees", label: "المصروفات حسب المستفيد والبند" },
+              ] as const)
+                .filter((item) => reportVisibleToRole(sessionRole, item.id, { viewCommissions }))
+                .map((item) => (
+                  <a
+                    key={item.id}
+                    href={`/reports?section=financial&report=${item.id}&preset=today`}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
+                  >
+                    {item.label}
+                  </a>
+                ))
+            : null}
+          {sessionRole === "admin" && canAdminFinancialReports ? (
             <a
               href="/reports/daily-clinic"
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
@@ -502,41 +543,45 @@ export default function ReportsPage() {
               كشف إقفال اليوم السريري والمالي
             </a>
           ) : null}
-          <a
-            href="/report"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
-          >
-            التقرير التشغيلي اليومي ←
-          </a>
-          {sessionRole !== "reception" ? (
-            <>
-              <a
-                href="/finance/parties"
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
-              >
-                كشوف الموردين والمعامل
-              </a>
-              <a
-                href="/finance/reconciliation"
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
-              >
-                ورديات وتقارير Z
-              </a>
-            </>
+          {canOperationalReports ? (
+            <a
+              href="/report"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
+            >
+              التقرير التشغيلي اليومي ←
+            </a>
+          ) : null}
+          {sessionRole !== "reception" && canSupplierPartiesLink ? (
+            <a
+              href="/finance/parties"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
+            >
+              كشوف الموردين والمعامل
+            </a>
+          ) : null}
+          {sessionRole !== "reception" && canClinicFinanceReconciliation ? (
+            <a
+              href="/finance/reconciliation"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50"
+            >
+              ورديات وتقارير Z
+            </a>
           ) : null}
         </div>
       </PageHeader>
 
-      <SavedReportsBar
-        currentName={data?.result.title ?? currentReport.label}
-        reportId={data?.result.report ?? reportId}
-        sectionId={data?.sectionId ?? section}
-        queryString={reportSearchParams(
-          data?.result.report ?? reportId,
-          data?.filters ?? filters,
-          view,
-        ).toString()}
-      />
+      {canOperationalReports ? (
+        <SavedReportsBar
+          currentName={data?.result.title ?? currentReport.label}
+          reportId={data?.result.report ?? reportId}
+          sectionId={data?.sectionId ?? section}
+          queryString={reportSearchParams(
+            data?.result.report ?? reportId,
+            data?.filters ?? filters,
+            view,
+          ).toString()}
+        />
+      ) : null}
 
       {/* الأقسام الخمسة */}
       <nav className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6 print:hidden" aria-label="أقسام التقارير">

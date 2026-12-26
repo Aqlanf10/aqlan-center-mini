@@ -115,7 +115,7 @@ describe("System-wide OwnerTrashModal & OwnerRecordActionMenu wiring", () => {
     expect(matches.length).toBeGreaterThanOrEqual(3);
   });
 
-  it("supports all 6 soft-trashable entity kinds, candidates quick-select, and generic restore in OwnerTrashModal", () => {
+  it("supports all 7 soft-trashable entity kinds, candidates quick-select, and generic restore in OwnerTrashModal", () => {
     const modalSrc = read("components/hr/OwnerTrashModal.tsx");
     for (const kind of OWNER_TRASH_ELIGIBLE_KINDS) {
       expect(modalSrc).toContain(`"${kind}"`);
@@ -126,6 +126,7 @@ describe("System-wide OwnerTrashModal & OwnerRecordActionMenu wiring", () => {
     expect(modalSrc).toContain("candidates?.appointments");
     expect(modalSrc).toContain("candidates?.visits");
     expect(modalSrc).toContain("candidates?.labOrders");
+    expect(modalSrc).toContain("candidates?.users");
     expect(modalSrc).toContain('data-testid="owner-trash-candidate-chips"');
     expect(modalSrc).toContain('data-testid="owner-trash-entity-filter"');
     expect(modalSrc).toContain('operation: "restore"');

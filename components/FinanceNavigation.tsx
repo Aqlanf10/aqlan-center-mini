@@ -2,9 +2,8 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { FINANCE_PILLARS, type FinancePillar } from "@/components/financeLinks";
+import { FINANCE_PILLARS, canSeeFinanceLink } from "@/components/financeLinks";
 import { useSession } from "@/components/SessionProvider";
-import { pageVisibleToRole } from "@/lib/role-routes";
 
 interface FinanceNavigationProps {
   currentHref: string;
@@ -12,8 +11,17 @@ interface FinanceNavigationProps {
 
 export function FinanceNavigation({ currentHref }: FinanceNavigationProps) {
   const session = useSession();
+  const access = session
+    ? {
+        role: session.role,
+        isOwner: session.isOwner,
+        effectivePermissions: session.effectivePermissions,
+        financeAccess: session.permissions?.financeAccess,
+      }
+    : null;
   const pillars = FINANCE_PILLARS.map((pillar) => ({
-    ...pillar, links: pillar.links.filter((link) => pageVisibleToRole(session?.role, link.href, session?.permissions?.financeAccess)),
+    ...pillar,
+    links: pillar.links.filter((link) => canSeeFinanceLink(link.href, access)),
   })).filter((pillar) => pillar.links.length > 0);
   // Find which pillar contains currentHref
   const currentPillar = pillars.find((p) =>
@@ -23,6 +31,8 @@ export function FinanceNavigation({ currentHref }: FinanceNavigationProps) {
   const [selectedPillarId, setSelectedPillarId] = useState<"all" | "cash" | "ar" | "ap" | "gl">(
     currentPillar.id
   );
+
+  if (pillars.length === 0) return null;
 
   return (
     <nav className="mb-6 rounded-2xl border border-slate-200 bg-white p-3 shadow-xs" aria-label="التنقل المالي الطبي الموحد">

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { SessionPayload } from "../lib/auth";
 import type { DbClient } from "../lib/db";
 import { HR_CONTRACTS_ATTENDANCE_LEAVES_SQL } from "../lib/hr-contracts-attendance-schema";
+import { OWNER_USER_TRASH_GUARD_SQL } from "../lib/owner-user-trash-schema";
 import { HR_PAYROLL_SQL } from "../lib/hr-payroll-schema";
 import {
   OWNER_HR_TRASH_SETTING_KEY,
@@ -13,6 +14,7 @@ import {
   sqlExcludeTrashedLabOrder,
   sqlExcludeTrashedPatient,
   sqlExcludeTrashedVisit,
+  sqlExcludeTrashedUser,
 } from "../lib/owner-hr-trash-sql";
 import {
   isLiveSoftTrashEnabledInMini,
@@ -116,6 +118,7 @@ beforeAll(async () => {
       username text NOT NULL UNIQUE,
       display_name text NOT NULL,
       role text NOT NULL DEFAULT 'staff',
+      party_id integer,
       is_active boolean NOT NULL DEFAULT true
     );
     CREATE TABLE hr_staff(
@@ -187,11 +190,26 @@ beforeAll(async () => {
   if (!settingsSql || !contractsSql) throw new Error("Missing HR DDL fixtures");
   await db.exec(settingsSql);
   await db.exec(contractsSql);
+  await db.exec(OWNER_USER_TRASH_GUARD_SQL);
 
   await db.exec(`
     INSERT INTO users(id, username, display_name, role, is_active) VALUES
       (11, 'syn-owner', 'SYN المالك', 'admin', true),
-      (12, 'syn-admin', 'SYN المدير', 'admin', true);
+      (12, 'syn-admin', 'SYN المدير', 'admin', true),
+      (14, 'syn-unused', 'SYN حساب غير مستخدم', 'assistant', false),
+      (15, 'syn-active', 'SYN حساب نشط', 'assistant', true),
+      (16, 'syn-history', 'SYN حساب مرتبط', 'assistant', false),
+      (17, 'syn-legacy-prescriber', 'SYN طبيب سابق', 'doctor', false),
+      (18, 'syn-previously-linked', 'SYN رابط سابق', 'assistant', false),
+      (19, 'syn-fk-used', 'SYN حساب مستخدم', 'assistant', false);
+    CREATE TABLE hr_staff_changes(field text, old_value text, new_value text);
+    INSERT INTO hr_staff_changes(field,old_value,new_value) VALUES ('user_id','18',NULL);
+    CREATE TABLE synthetic_user_attribution(user_id integer REFERENCES users(id));
+    INSERT INTO synthetic_user_attribution(user_id) VALUES (19);
+    CREATE TABLE audit_log(actor text NOT NULL);
+    INSERT INTO audit_log(actor) VALUES ('syn-history');
+    CREATE TABLE prescriptions(created_by text NOT NULL, doctor_party_id integer);
+    INSERT INTO prescriptions(created_by,doctor_party_id) VALUES ('syn-legacy-prescriber',NULL);
   `);
 
   linkedStaffId = (
@@ -284,8 +302,8 @@ afterAll(async () => {
   await db?.close();
 });
 
-describe("Owner Trash 6-entity unified parity (synthetic)", () => {
-  it("exposes all 7 modules, 39 entity policies, 6 live soft-trashable kinds, and 33 protected kinds", () => {
+describe("Owner Trash 7-entity unified parity (synthetic)", () => {
+  it("exposes all 7 modules, 39 entity policies, 7 live soft-trashable kinds, and 32 protected kinds", () => {
     expect(OWNER_TRASH_MODULES).toHaveLength(7);
     const allKinds = Object.keys(OWNER_RECORD_POLICY_CATALOG) as OwnerRecordEntityKind[];
     expect(allKinds).toHaveLength(39);
@@ -296,16 +314,17 @@ describe("Owner Trash 6-entity unified parity (synthetic)", () => {
       "appointment",
       "visit",
       "lab_order",
+      "user",
     ]);
 
     const liveKinds = allKinds.filter((k) => isLiveSoftTrashEnabledInMini(k));
     const protectedKinds = allKinds.filter((k) => !isLiveSoftTrashEnabledInMini(k));
-    expect(liveKinds).toHaveLength(6);
-    expect(protectedKinds).toHaveLength(33);
+    expect(liveKinds).toHaveLength(7);
+    expect(protectedKinds).toHaveLength(32);
     for (const k of OWNER_TRASH_ELIGIBLE_KINDS) {
       expect(isLiveSoftTrashEnabledInMini(k)).toBe(true);
     }
-    expect(isLiveSoftTrashEnabledInMini("user")).toBe(false);
+    expect(isLiveSoftTrashEnabledInMini("user")).toBe(true);
     expect(isLiveSoftTrashEnabledInMini("invoice")).toBe(false);
     expect(isLiveSoftTrashEnabledInMini("payment")).toBe(false);
     expect(isLiveSoftTrashEnabledInMini("expense")).toBe(false);
@@ -337,7 +356,7 @@ describe("Owner Trash 6-entity unified parity (synthetic)", () => {
     expect(req.bodyUsed).toBe(false);
   });
 
-  it("returns full policy catalog, backward-compatible draftContracts, and 6-entity candidates on GET", async () => {
+  it("returns full policy catalog, backward-compatible draftContracts, and 7-entity candidates on GET", async () => {
     const res = await GET();
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -350,6 +369,7 @@ describe("Owner Trash 6-entity unified parity (synthetic)", () => {
       "appointment",
       "visit",
       "lab_order",
+      "user",
     ]);
     expect(data.draftContracts).toEqual([
       expect.objectContaining({ id: draftContractId, contractNumber: "SYN-CON-1" }),
@@ -606,7 +626,7 @@ describe("Owner Trash 6-entity unified parity (synthetic)", () => {
     ).toBe(200);
   });
 
-  it("protects user accounts (flagging owner_account_protected for owner) and refuses payment/audit_log trash (409)", async () => {
+  it("protects owner/admin user accounts and refuses payment/audit_log trash (409)", async () => {
     // Owner's own account -> explicit owner_account_protected blocker
     const ownerUserPrev = await postJson({ operation: "preview", entityKind: "user", entityId: ownerSession.userId });
     expect(ownerUserPrev.status).toBe(200);
@@ -615,7 +635,7 @@ describe("Owner Trash 6-entity unified parity (synthetic)", () => {
       entityKind: "user",
       entityId: ownerSession.userId,
       eligible: false,
-      liveMutationEnabled: false,
+      liveMutationEnabled: true,
       recommendedAlternative: "archive_deactivate",
     });
     expect(ownerPreviewData.blockers).toEqual(
@@ -634,18 +654,18 @@ describe("Owner Trash 6-entity unified parity (synthetic)", () => {
     expect(otherUserData).toMatchObject({
       entityKind: "user",
       eligible: false,
-      liveMutationEnabled: false,
+      liveMutationEnabled: true,
       recommendedAlternative: "archive_deactivate",
     });
     expect(otherUserData.blockers[0]?.message).toContain("/settings/users");
 
     // Protected kinds preview & 409 on trash
     for (const [kind, expectedAlt] of [
-      ["user", "archive_deactivate"],
+
       ["payment", "reverse_counter_entry"],
       ["audit_log", "protected_immutable"],
     ] as const) {
-      const entityId = kind === "user" ? 12 : 1;
+      const entityId = 1;
       const prev = await postJson({ operation: "preview", entityKind: kind, entityId });
       expect(prev.status).toBe(200);
       expect(await prev.json()).toMatchObject({
@@ -664,6 +684,37 @@ describe("Owner Trash 6-entity unified parity (synthetic)", () => {
       });
       expect(refused.status).toBe(409);
     }
+  });
+
+  it("only hides unused disabled non-admin users; guards reactivation and HR linkage, restores inactive", async () => {
+    const preview = async (id:number) => (await (await postJson({operation:"preview",entityKind:"user",entityId:id})).json());
+    expect(await preview(15)).toMatchObject({eligible:false,blockers:expect.arrayContaining([expect.objectContaining({code:"user_active"})])});
+    expect(await preview(16)).toMatchObject({eligible:false,blockers:expect.arrayContaining([expect.objectContaining({code:"user_has_history"})])});
+    expect(await preview(17)).toMatchObject({eligible:false,blockers:expect.arrayContaining([expect.objectContaining({code:"user_has_history"})])});
+    expect(await preview(18)).toMatchObject({eligible:false,blockers:expect.arrayContaining([expect.objectContaining({code:"user_has_history"})])});
+    expect(await preview(19)).toMatchObject({eligible:false,blockers:expect.arrayContaining([expect.objectContaining({code:"user_has_history"})])});
+    const stale=await preview(14);
+    await db.query("UPDATE users SET display_name='SYN حساب معدّل' WHERE id=14");
+    expect((await postJson({operation:"trash",entityKind:"user",entityId:14,version:stale.version,reason:"SYN stale preview"})).status).toBe(409);
+    const clean=await preview(14);
+    expect(clean).toMatchObject({eligible:true,version:expect.any(String)});
+    const response=await postJson({operation:"trash",entityKind:"user",entityId:14,version:clean.version,reason:"SYN حساب زائد غير مستخدم"});
+    expect(response.status).toBe(200);
+    const moved=await response.json();
+    expect((await db.query("SELECT id,is_active FROM users WHERE id=14")).rows).toEqual([{id:14,is_active:false}]);
+    expect((await db.query(`SELECT id FROM users u WHERE id=14 AND ${sqlExcludeTrashedUser("u.id")}`)).rows).toHaveLength(0);
+    await expect(db.query("UPDATE users SET is_active=TRUE WHERE id=14")).rejects.toThrow("owner_user_in_trash");
+    await expect(db.query("DELETE FROM users WHERE id=14")).rejects.toThrow("owner_user_in_trash");
+    await expect(db.query("INSERT INTO users(id,username,display_name) VALUES (99,'syn-unused','SYN duplicate')")).rejects.toThrow();
+    await expect(db.query("UPDATE hr_staff SET user_id=14 WHERE id=$1",[cleanStaffId])).rejects.toThrow("owner_user_in_trash");
+    const bin=await (await GET()).json();
+    expect(bin.candidates.users.map((u:{id:number})=>u.id)).not.toContain(14);
+    expect(bin.activeItems).toEqual(expect.arrayContaining([expect.objectContaining({entityKind:"user",entityId:14,trashId:moved.trashId})]));
+    expect((await postJson({operation:"restore",trashId:moved.trashId,reason:"SYN استعادة حساب"})).status).toBe(200);
+    expect((await db.query(`SELECT id,is_active FROM users u WHERE id=14 AND ${sqlExcludeTrashedUser("u.id")}`)).rows).toEqual([{id:14,is_active:false}]);
+    await db.query("UPDATE users SET is_active=TRUE WHERE id=14");
+    expect((await db.query("SELECT is_active FROM users WHERE id=14")).rows).toEqual([{is_active:true}]);
+    await db.query("UPDATE users SET is_active=FALSE WHERE id=14");
   });
 
   it("rolls back if owner proof changes mid-transaction", async () => {

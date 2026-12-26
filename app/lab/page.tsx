@@ -101,6 +101,10 @@ function LabPageContent() {
   const canSpecifyAccounting = (admin || session?.role === "reception") && allowed("canManageLabAccounting");
   const canSetOrderCost = session?.role === "doctor" ? allowed("canSetLabOrderCost") : canSpecifyAccounting;
   const canReadPricing = admin ? allowed("canViewCostPrices") : session?.role === "doctor" && session?.permissions?.canViewCostPrices === true;
+  const canManageLabDirectory = admin && allowed("canManageLabDirectory");
+  const canManageLabServices = admin && allowed("canManageLabServices");
+  const canManageLabPricingLink = admin && allowed("canManageLabPricing") && allowed("canViewCostPrices");
+  const canBookDeliveryAppointment = canEdit && allowed("canCreateAppointments");
   // (TD-05) الأساس دستوري من الكود.
   const baseSettingValue: string = CLINIC_BASE_CURRENCY;
   const clinicPhone = useSetting("clinic.phone");
@@ -218,7 +222,9 @@ function LabPageContent() {
         const [labsRes, svcsRes, expRes] = await Promise.all([
           fetch("/api/laboratories", { cache: "no-store" }),
           fetch("/api/lab/services", { cache: "no-store" }),
-          fetch("/api/finance/expense-categories", { cache: "no-store" }),
+          canAccounting || canSpecifyAccounting
+            ? fetch("/api/finance/expense-categories", { cache: "no-store" })
+            : Promise.resolve(null),
         ]);
         if (labsRes.ok) {
           const labsData = await labsRes.json();
@@ -228,7 +234,7 @@ function LabPageContent() {
           const svcsData = await svcsRes.json();
           setServices((svcsData.services || []).filter((s: LabService) => s.isActive));
         }
-        if (expRes.ok) {
+        if (expRes?.ok) {
           const expData = await expRes.json();
           setExpenseCategories(expData.categories || []);
         }
@@ -236,7 +242,7 @@ function LabPageContent() {
         /* ignore */
       }
     })();
-  }, []);
+  }, [canAccounting, canSpecifyAccounting]);
 
   // Auto-resolve pricing when lab, service, and sentDate are selected
   useEffect(() => {
@@ -530,24 +536,30 @@ function LabPageContent() {
         subtitle="متابعة تراكيب الزيركون، البورسلين، والأجهزة التقويمية ومواعيد الاستلام والتسليم والتسعير الفوري"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <a
-            href="/settings/laboratories"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 transition hover:bg-slate-50"
-          >
-            المختبرات ‹
-          </a>
-          <a
-            href="/settings/lab-services"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-purple-700 transition hover:bg-purple-50"
-          >
-            دليل الخدمات ‹
-          </a>
-          <a
-            href="/settings/lab-pricing"
-            className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
-          >
-            🏷️ جدول التسعير ‹
-          </a>
+          {canManageLabDirectory ? (
+            <a
+              href="/settings/laboratories"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-navy-800 transition hover:bg-slate-50"
+            >
+              المختبرات ‹
+            </a>
+          ) : null}
+          {canManageLabServices ? (
+            <a
+              href="/settings/lab-services"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-purple-700 transition hover:bg-purple-50"
+            >
+              دليل الخدمات ‹
+            </a>
+          ) : null}
+          {canManageLabPricingLink ? (
+            <a
+              href="/settings/lab-pricing"
+              className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
+            >
+              🏷️ جدول التسعير ‹
+            </a>
+          ) : null}
           {canCreate && !adding ? (
             <button
               onClick={() => setAdding(true)}
@@ -1363,15 +1375,17 @@ function LabPageContent() {
 
                     {canEdit && order.status === "received" && (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => setDeliveryAppointmentOrder(order)}
-                          className="flex items-center gap-1 rounded-xl border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-black text-blue-800 hover:bg-blue-100 shadow-2xs"
-                          title="حجز موعد تسليم وتركيب العمل للمريض في جدول المواعيد"
-                        >
-                          <span>📅</span>
-                          <span>حجز موعد تسليم</span>
-                        </button>
+                        {canBookDeliveryAppointment ? (
+                          <button
+                            type="button"
+                            onClick={() => setDeliveryAppointmentOrder(order)}
+                            className="flex items-center gap-1 rounded-xl border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-black text-blue-800 hover:bg-blue-100 shadow-2xs"
+                            title="حجز موعد تسليم وتركيب العمل للمريض في جدول المواعيد"
+                          >
+                            <span>📅</span>
+                            <span>حجز موعد تسليم</span>
+                          </button>
+                        ) : null}
                         {patientWa ? (
                           <a
                             href={`https://wa.me/${patientWa}?text=${encodeURIComponent(patientMsg)}`}

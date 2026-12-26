@@ -1096,6 +1096,7 @@ export default function UsersAndDoctorsPage() {
                             entityId={user.id}
                             entityLabel={`${user.displayName} (@${user.username})`}
                             alternativeButtonLabel={user.isActive ? "تعطيل الحساب بأمان" : "تفعيل الحساب"}
+                            onCompleted={() => void load()}
                             onTriggerAlternative={() => {
                               void toggleActive(user);
                             }}

@@ -3,6 +3,7 @@ import {
   PORTAL_ADMIN_PREVIEW_COOKIE_NAME,
   PORTAL_COOKIE_NAME,
   SESSION_COOKIE,
+  staffBearerToken,
 } from "@/lib/sessionCookie";
 import { buildCspHeaderValue } from "@/lib/csp";
 import {
@@ -306,14 +307,13 @@ function securedNext(request: NextRequest): NextResponse {
  * الدور يُقرأ من التوكن الموقَّع بعد التحقق من توقيعه — ولا يُستعمل إلا للتضييق.
  * ومسار API خارج القائمة ⇒ 403 برسالة عربية؛ وصفحةٌ خارجها ⇒ إعادة إلى صفحة الدور.
  */
-async function restrictedRoleVerdict(request: NextRequest, bearer: string | null): Promise<NextResponse | null> {
+async function restrictedRoleVerdict(request: NextRequest, bearer: string | null | undefined): Promise<NextResponse | null> {
   const { pathname } = request.nextUrl;
   // العام يبقى عامًّا: الدخول بمستخدمٍ آخر على الجهاز نفسه، وشاشة الصالة، والفحص —
   // لا يمنعها كوكي كاشيرٍ قائم (القائمة تضيّق ما وراء الجلسة لا ما قبلها).
   if (PUBLIC_PATHS.has(pathname) || PUBLIC_API.has(pathname) || pathname.startsWith("/portal/")) return null;
   const cookieToken = request.cookies.get(SESSION_COOKIE)?.value;
-  const access = (cookieToken ? await verifiedSessionAccess(cookieToken) : null)
-    ?? (bearer ? await verifiedSessionAccess(bearer) : null);
+  const access = await verifiedSessionAccess(bearer === undefined ? cookieToken : bearer);
   const role = access?.role;
   if (role === "reception") {
     const clinicFinance = /^\/api\/(?:accounting|executive|reports|export|payables|finance\/(?:report|commissions|commission-overrides|debts|lab-accounting|lab-reconciliation|reconciliation)|lab\/pricing)(?:\/|$)/.test(pathname);
@@ -358,8 +358,8 @@ function unregisteredApiResponse(pathname: string, method: string): NextResponse
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const authHeader = request.headers.get("authorization");
-  const hasAuthHeader = Boolean(authHeader && authHeader.startsWith("Bearer "));
+  const bearer = staffBearerToken(request.headers.get("authorization"));
+  const hasAuthHeader = bearer !== undefined;
   const hasSession = Boolean(request.cookies.get(SESSION_COOKIE)?.value) || hasAuthHeader;
 
   // ── سقف الحجم المعلن (P2/S8): قبل أي معالجة أو قراءة. ──────────────────
@@ -382,7 +382,7 @@ export async function proxy(request: NextRequest) {
   // Check before the shared-prefix return; portal-only requests have no staff
   // session and continue to the handler's portal authorization.
   const roleDenied = hasSession
-    ? await restrictedRoleVerdict(request, hasAuthHeader ? authHeader!.slice(7).trim() : null)
+    ? await restrictedRoleVerdict(request, bearer)
     : null;
   if (roleDenied && !pathname.startsWith("/api/portal/")) return roleDenied;
 

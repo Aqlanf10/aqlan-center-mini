@@ -61,6 +61,24 @@ describe.each(["", "scripts/dependency-review/consumer-fixture/"])("official dep
     expect(manifest.dependencies?.["source-map-js"]).toBeUndefined();
     expect(manifest.devDependencies["source-map-js"]).toBeUndefined();
   });
+  it("keeps the official cross-spawn security repair in the app and review fixture", () => {
+    // GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f.
+    // The independent review fixture previously retained 7.0.6 after the app was repaired.
+    const copies = Object.keys(lock.packages).filter(path => path.endsWith("/cross-spawn"));
+    expect(copies).toEqual(["node_modules/cross-spawn"]);
+    expect(lock.packages[copies[0]]).toEqual({
+      version: "7.1.2",
+      resolved: "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
+      integrity: "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
+      dev: true,
+      license: "MIT",
+      dependencies: { "path-key": "^3.1.0", "shebang-command": "^2.0.0", which: "^2.0.1" },
+      engines: { node: ">= 8" },
+    });
+    expect(lock.packages["node_modules/eslint"].dependencies["cross-spawn"]).toBe("^7.0.6");
+    expect(manifest.dependencies?.["cross-spawn"]).toBeUndefined();
+    expect(manifest.devDependencies["cross-spawn"]).toBeUndefined();
+  });
   it("preserves the existing local braces artifact disposition", () => {
     expect(manifest.devDependencies.braces).toBe(prefix ? "file:braces-local-candidate.tgz" : "file:vendor/braces-3.0.3-local.tgz");
     expect(lock.packages["node_modules/braces"].version).toBe("3.0.3");

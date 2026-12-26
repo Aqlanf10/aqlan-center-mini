@@ -168,6 +168,40 @@ describe("/api/ortho/adjustments/[id]/photos & /approval", () => {
     expect((await POST_PHOTO(new Request("http://localhost/api/ortho/adjustments/12/photos", { method: "POST", body: okFd }), ctx())).status).toBe(409);
   });
 
+  it.each(["locked after upload", "insert failed"] as const)(
+    "preserves content-addressed bytes for a concurrent reference when %s",
+    async (outcome) => {
+      let filePresent = false;
+      let concurrentReferencePending = false;
+      mocks.putFile.mockImplementationOnce(async () => {
+        filePresent = true;
+        // A different upload already deduplicates to the same physical file,
+        // but its expense/document row has not committed yet.
+        concurrentReferencePending = true;
+        if (outcome === "locked after upload") mocks.lock = {
+          adjustmentId: 12, locked: true, approvedBy: "admin_syn",
+          approvedAt: "2026-12-20T08:00:00.000Z", reopenedBy: null,
+          reopenedAt: null, reopenReason: null,
+        };
+        return { key: "shared-key", sha256: "shared-hash", sizeBytes: JPEG_BYTES.length, deduplicated: false };
+      });
+      mocks.poolQuery.mockResolvedValue({ rows: [{ c: 0 }] });
+      mocks.removeFileByKey.mockImplementationOnce(async () => { filePresent = false; return true; });
+      if (outcome === "insert failed") mocks.clientQuery.mockImplementation(async (sql: string) => {
+        if (sql.includes("INSERT INTO patient_documents")) throw new Error("synthetic insert refusal");
+        return { rows: [] };
+      });
+      const fd = new FormData();
+      fd.set("file", new File([JPEG_BYTES], "shared.jpg", { type: "image/jpeg" }));
+      const response = await POST_PHOTO(new Request("http://localhost/api/ortho/adjustments/12/photos", { method: "POST", body: fd }), ctx());
+      expect(response.status).toBe(outcome === "locked after upload" ? 409 : 500);
+      expect(mocks.clientQuery).toHaveBeenCalledWith("ROLLBACK");
+      expect(concurrentReferencePending).toBe(true);
+      expect(mocks.removeFileByKey).not.toHaveBeenCalled();
+      expect(filePresent).toBe(true);
+    },
+  );
+
   it("uploads a valid JPEG photo (201), updates metadata via PATCH (200), and audits both", async () => {
     const fd = new FormData();
     fd.set("file", new File([JPEG_BYTES], "ok.jpg", { type: "image/jpeg" }));

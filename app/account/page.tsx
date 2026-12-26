@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { useSession } from "@/components/SessionProvider";
+import { useFullBackupDownloadAccess } from "@/components/settings/useFullBackupDownloadAccess";
 
 /**
  * (P2-2) حسابي — تغيير كلمة المرور ذاتيًّا.
@@ -12,6 +13,7 @@ import { useSession } from "@/components/SessionProvider";
  */
 export default function AccountPage() {
   const session = useSession();
+  const canDownloadFullBackup = useFullBackupDownloadAccess(session?.username);
   const [form, setForm] = useState({ currentPassword: "", newPassword: "", confirm: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +53,13 @@ export default function AccountPage() {
     <main className="mx-auto max-w-md p-4 pb-24">
       <PageHeader title="حسابي" subtitle={session ? `${session.displayName || session.username} — ${session.username}` : undefined} />
 
+      {canDownloadFullBackup && (
+        <section aria-label="تنزيل النسخة الاحتياطية" className="mb-4 rounded-2xl border border-amber-300 bg-white p-4">
+          <h2 className="text-sm font-extrabold">النسخة الاحتياطية الكاملة</h2>
+          <p className="mt-2 text-xs text-slate-600">صلاحية خاصة منحها المالك. يحتوي الملف كل السجلات والصور؛ احفظه في مكان آمن.</p>
+          <a href="/api/backup/full" className="mt-3 block rounded-xl bg-navy-800 py-2 text-center text-sm font-bold text-white">تنزيل النسخة الكاملة</a>
+        </section>
+      )}
       <form onSubmit={submit} className="rounded-2xl border border-slate-200 bg-white p-4" aria-label="تغيير كلمة المرور">
         <h2 className="mb-3 text-sm font-extrabold">تغيير كلمة المرور</h2>
         <label className="mb-2 block text-xs font-bold text-slate-600">

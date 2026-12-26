@@ -28,6 +28,7 @@ interface OwnerTrashCandidatesView {
     readonly jobTitle?: string | null;
     readonly hasLinkedAccount?: boolean;
   }>;
+  readonly users?: ReadonlyArray<{ readonly id: number; readonly username: string; readonly displayName: string }>;
   readonly patients?: ReadonlyArray<{
     readonly id: number;
     readonly patientNumber?: string | null;
@@ -189,6 +190,9 @@ export function OwnerTrashModal({
         id: st.id,
         label: `#${st.id} · ${st.fullName}${st.jobTitle ? ` — ${st.jobTitle}` : ""}${st.hasLinkedAccount ? " [مرتبط بحساب]" : ""}`,
       }));
+    }
+    if (activeEntityKind === "user") {
+      return (bin.candidates?.users ?? []).map(u => ({id: u.id, label: `#${u.id} · ${u.displayName} (@${u.username})`}));
     }
     if (activeEntityKind === "patient") {
       return (bin.candidates?.patients ?? []).map((p) => ({

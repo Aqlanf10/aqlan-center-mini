@@ -5,9 +5,10 @@ import type { DbClient } from "../lib/db";
 const mocks = vi.hoisted(() => ({ cookie: vi.fn(), user: vi.fn(), owns: vi.fn(), today: vi.fn() }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: mocks.cookie }), headers: async () => ({ get: () => null }) }));
 vi.mock("../lib/db", () => ({ findUserByUsername: mocks.user, doctorOwnsPatient: mocks.owns, patientHasVisitToday: mocks.today }));
-import { createSessionToken, sessionCredentialVersion, type SessionPayload } from "../lib/auth";
+import { createSessionToken, sessionCredentialVersion, sessionRevocationKey, type SessionPayload } from "../lib/auth";
 import { requireSession } from "../lib/session";
 import { canAccessPatient } from "../lib/patient-access";
+import { sqlExcludeTrashedUser } from "../lib/owner-hr-trash-sql";
 
 const client: DbClient = { query: vi.fn(), release: vi.fn() };
 const payload = (): SessionPayload => ({ userId: 7, username: "synthetic", role: "doctor", partyId: 41,
@@ -24,7 +25,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 describe("canonical session and patient access with optional transaction ownership", () => {
   it("preserves ordinary session and doctor access invocation behavior", async () => {
     const session = await requireSession(); expect(session).toMatchObject({ partyId: 42 });
-    expect(mocks.user).toHaveBeenCalledExactlyOnceWith("synthetic");
+    expect(mocks.user).toHaveBeenCalledExactlyOnceWith("synthetic", undefined, sessionRevocationKey(session!));
     expect(await canAccessPatient(session!, 8, "canViewXrays")).toBe(true);
     expect(mocks.user).toHaveBeenLastCalledWith("synthetic");
     expect(mocks.owns).toHaveBeenCalledExactlyOnceWith(42, 8);
@@ -32,7 +33,7 @@ describe("canonical session and patient access with optional transaction ownersh
   it("passes the exact client through both current session and every doctor access query", async () => {
     const session = await requireSession(client); expect(session).toMatchObject({ partyId: 42 });
     expect(await canAccessPatient(session!, 8, undefined, client)).toBe(true);
-    expect(mocks.user.mock.calls).toEqual([["synthetic", client], ["synthetic", client]]);
+    expect(mocks.user.mock.calls).toEqual([["synthetic", client, sessionRevocationKey(session!)], ["synthetic", client]]);
     expect(mocks.owns).toHaveBeenCalledExactlyOnceWith(42, 8, client);
   });
   it.each(["inactive", "id", "role", "credential"])("retains canonical %s session refusal on the client path", async (reason) => {
@@ -98,9 +99,9 @@ function ownerFunctions() {
   const js = ts.transpile(chunks, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   const query = vi.fn().mockResolvedValue({ rows: [] }); const ensure = vi.fn(); const getPool = vi.fn(() => ({ query }));
   const date = vi.fn(() => "2026-10-06");
-  const owners = new Function("ensureSchema", "getPool", "toUser", "CLINIC_TIME_ZONE", "clinicDateString",
-    `${js};return {${names.join(",")}}`)(ensure, getPool, (row: unknown) => row, "Asia/Aden", date) as {
-      findUserByUsername: (name: string, client?: DbClient) => Promise<unknown>;
+  const owners = new Function("ensureSchema", "getPool", "toUser", "CLINIC_TIME_ZONE", "clinicDateString", "sqlExcludeTrashedUser",
+    `${js};return {${names.join(",")}}`)(ensure, getPool, (row: unknown) => row, "Asia/Aden", date, sqlExcludeTrashedUser) as {
+      findUserByUsername: (name: string, client?: DbClient, sessionKey?: string) => Promise<unknown>;
       doctorOwnsPatient: (party: number, patient: number, client?: DbClient) => Promise<boolean>;
       patientHasVisitToday: (patient: number, client?: DbClient) => Promise<boolean>;
     };
@@ -111,10 +112,15 @@ describe("canonical database-reader executor contract", () => {
     const f = ownerFunctions(); f.query.mockResolvedValue({ rows: [{ id: 7 }] });
     expect(await f.owners.findUserByUsername("Synthetic")).toEqual({ id: 7 });
     expect(f.ensure).toHaveBeenCalledOnce();
-    expect(f.query).toHaveBeenCalledExactlyOnceWith("SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND is_active LIMIT 1", ["Synthetic"]);
+    const baseQuery = `SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND is_active AND ${sqlExcludeTrashedUser("users.id")}`;
+    expect(f.query).toHaveBeenCalledExactlyOnceWith(`${baseQuery} LIMIT 1`, ["Synthetic"]);
     const query = vi.fn().mockResolvedValue({ rows: [{ id: 7 }] }); const locked = { query, release: vi.fn() } as DbClient;
     await f.owners.findUserByUsername("Synthetic", locked);
-    expect(query).toHaveBeenCalledExactlyOnceWith("SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND is_active LIMIT 1 FOR SHARE", ["Synthetic"]);
+    expect(query).toHaveBeenCalledExactlyOnceWith(`${baseQuery} LIMIT 1 FOR SHARE`, ["Synthetic"]);
+    query.mockClear();
+    const revocationKey = "a".repeat(64);
+    await f.owners.findUserByUsername("Synthetic", locked, revocationKey);
+    expect(query).toHaveBeenCalledExactlyOnceWith(`${baseQuery} AND NOT EXISTS (SELECT 1 FROM staff_session_logout_revocations WHERE session_key = $2) LIMIT 1 FOR SHARE`, ["Synthetic", revocationKey]);
     expect(f.ensure).toHaveBeenCalledOnce(); expect(f.getPool).toHaveBeenCalledOnce();
   });
   it("derives legacy EXISTS and all six row locks from the same canonical predicates", async () => {

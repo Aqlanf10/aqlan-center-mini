@@ -1,5 +1,5 @@
 import { NUMBERING_CUTOVER_BLOCKER } from "./numbering-hold";
-import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { Client } from "pg";
@@ -7,7 +7,7 @@ import { loadMigrationFiles, migrate, migrationStatus } from "../migrations";
 import { parseDatabaseHost } from "../db-tls";
 import { restoreClientConfigFor } from "./client-config";
 import { readTarGzEntries } from "./archive";
-import { validateBackupArchive, type ValidationOk } from "./validate";
+import { validateBackupArchive, type ValidatedDocument } from "./validate";
 import { prepareBackupSql } from "./sql.mjs";
 import { loginPhotoRestoreProblem } from "./login-photo";
 import { assertStageRecoveryTarget, loadStageRecoveryMigrations } from "./stage-recovery-profile";
@@ -122,6 +122,37 @@ async function nonDeferrableCyclicForeignKeys(client: Client): Promise<ForeignKe
     return false;
   };
   return rows.filter((edge) => !edge.condeferrable && canReach(edge.parent_id, edge.child_id));
+}
+
+/**
+ * Archive validation checks declared files, not the database's references. An
+ * omitted manifest entry or a self-consistent replacement can otherwise leave
+ * the restored SQL pointing at a lost or different image/expense attachment.
+ * Match all physical references from the same two stores used by fullBackup,
+ * including soft-deleted rows. Duplicate DB references to one identical file
+ * are valid; conflicting metadata for that file cannot pass this check.
+ * Run while SQL replay is still rollback-able, before any staged file writes.
+ */
+async function assertArchiveCoversDatabaseDocuments(
+  client: Client,
+  documents: readonly ValidatedDocument[],
+): Promise<void> {
+  const physical = new Map(documents.map(document => [document.relativePath, document]));
+  const { rows } = await client.query<{
+    storage_key: string; sha256: string; size_bytes: string | number;
+  }>(`SELECT storage_key, sha256, size_bytes FROM patient_documents
+      UNION
+      SELECT storage_key, sha256, size_bytes FROM expense_attachments`);
+  for (const reference of rows) {
+    const document = physical.get(reference.storage_key);
+    if (!document) {
+      throw new Error("مرفقات قاعدة البيانات ناقصة في الأرشيف — الاستعادة مرفوضة.");
+    }
+    if (document.sha256 !== reference.sha256
+      || String(document.bytes.length) !== String(reference.size_bytes)) {
+      throw new Error("مرفقات قاعدة البيانات لا تطابق بصماتها أو أحجامها المستعادة — الاستعادة مرفوضة.");
+    }
+  }
 }
 
 /**
@@ -251,6 +282,7 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
         );
         const photoProblem = loginPhotoRestoreProblem(photoSettings[0]?.value ?? "", validated.documents);
         if (photoProblem) throw new Error(photoProblem);
+        await assertArchiveCoversDatabaseDocuments(client, validated.documents);
         await client.query("COMMIT");
       } catch (error) {
         await client.query("ROLLBACK").catch(() => {});

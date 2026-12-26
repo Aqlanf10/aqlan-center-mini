@@ -1,3 +1,4 @@
+import { sqlExcludeTrashedUser } from "@/lib/owner-hr-trash-sql";
 import { NextResponse } from "next/server";
 import { describeAudit, sanitizeDetails, type AuditAction } from "@/lib/audit";
 import { hashPassword } from "@/lib/auth";
@@ -678,6 +679,12 @@ export async function POST(request: Request): Promise<NextResponse> {
             throw new OnboardingCommitError("user_not_found", 404, "حساب الدخول المحدد غير موجود.");
           }
           const userRow = existingUser.rows[0];
+          const availableUser = await client.query(
+            `SELECT id FROM users WHERE id=$1 AND ${sqlExcludeTrashedUser("users.id")}`, [userRow.id],
+          );
+          if (!availableUser.rows.length) {
+            throw new OnboardingCommitError("user_in_owner_trash", 409, "حساب الدخول في سلة المالك؛ استعده أولاً.");
+          }
           const claimedStaff = await client.query<{ id: number }>(
             `SELECT id FROM hr_staff WHERE user_id = $1 LIMIT 1`,
             [userRow.id],

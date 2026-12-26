@@ -103,12 +103,13 @@ function isAppointmentDeleteSuccess(payload: unknown): boolean {
 
 export default function AppointmentsPage() {
   const session = useSession();
-  const admin = isAdmin(session?.role) && session?.effectivePermissions?.canCancelAppointments !== false;
-  const canViewAppointments = session?.effectivePermissions?.canViewAppointments !== false;
-  const canViewLabOrders = session?.effectivePermissions?.canViewLabOrders !== false;
-  const canEditAppointments = session?.effectivePermissions?.canEditAppointments !== false;
-  const canCreateAppointments = session?.effectivePermissions?.canCreateAppointments !== false;
-  const canArrive = canEditAppointments && session?.effectivePermissions?.canCreateVisits !== false;
+  const isVerifiedOwner = isAdmin(session?.role) && session?.isOwner === true;
+  const admin = isAdmin(session?.role) && (isVerifiedOwner || session?.effectivePermissions?.canCancelAppointments !== false);
+  const canViewAppointments = isVerifiedOwner || session?.effectivePermissions?.canViewAppointments !== false;
+  const canViewLabOrders = isVerifiedOwner || session?.effectivePermissions?.canViewLabOrders !== false;
+  const canEditAppointments = isVerifiedOwner || session?.effectivePermissions?.canEditAppointments !== false;
+  const canCreateAppointments = isVerifiedOwner || session?.effectivePermissions?.canCreateAppointments !== false;
+  const canArrive = canEditAppointments && (isVerifiedOwner || session?.effectivePermissions?.canCreateVisits !== false);
   const CHAIRS = useChairCount();
   /* ساعات الدوام من الإعدادات لا من افتراضٍ في دالّة الحساب: مركزٌ مسائيّ كان يرى
      حمله نصف حقيقته لأنّ الحساب يفترض يومًا من ١٢ ساعة لم يُهيِّئه أحد. */

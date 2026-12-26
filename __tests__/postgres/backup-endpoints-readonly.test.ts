@@ -80,6 +80,15 @@ beforeAll(async () => {
   await client.connect();
   const baselineSql = await readFile(path.resolve("migrations/0001_baseline_schema.sql"), "utf8");
   await client.query(baselineSql);
+  // This intentionally minimal fixture must include the required logout security table.
+  await client.query(await readFile(path.resolve("migrations/0175_staff_session_logout_revocations.sql"), "utf8"));
+  // 0176 account visibility uses the existing HR archive store. The baseline
+  // alone predates it; copy exactly the table DDL from 0049 for this intentionally
+  // minimal fixture, without migrating unrelated payroll or altering any gate.
+  const payrollSql = await readFile(path.resolve("migrations/0049_hr_payroll_disbursements.sql"), "utf8");
+  const archiveSettingsDdl = payrollSql.match(/CREATE TABLE IF NOT EXISTS hr_settings\s*\([\s\S]*?\n\);/)?.[0];
+  if (!archiveSettingsDdl) throw new Error("missing hr_settings fixture migration DDL");
+  await client.query(archiveSettingsDdl);
   const { rows } = await client.query<{ id: number }>(
     `INSERT INTO users (username, display_name, password_hash, role, is_active)
      VALUES ('backupadmin', 'مدير النسخ', 'test-password-hash', 'admin', true)
@@ -148,6 +157,8 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(async () => {
+  const { resetPoolForTesting } = await import("../../lib/db");
+  await resetPoolForTesting();
   await client?.end().catch(() => {});
   const { adminClient } = await import("./_setup");
   const admin = adminClient("postgres");
@@ -216,6 +227,22 @@ describe("دخول نقاط النسخ لا يصدر إلا SELECT — إثبا�
     } finally {
       await client.query("UPDATE users SET role='admin' WHERE id=$1", [admin.userId]);
       state.cookieValue = adminCookieToken;
+    }
+  });
+
+  it("fails closed on an archived account without writing during backup admission", async () => {
+    const { readSessionToken } = await import("../../lib/auth");
+    const admin = readSessionToken(adminCookieToken)!;
+    // Deliberately inconsistent synthetic state (active user + archive marker)
+    // models a historic/corrupt fixture; live archive triggers block activation.
+    await client.query("INSERT INTO hr_settings(key,value,updated_by) VALUES($1,$2::jsonb,$3)",
+      ["owner_hr_trash_bin_v1", JSON.stringify({ items: [{ entityKind: "user", entityId: admin.userId, restoredAt: null }] }), "synthetic"]);
+    try {
+      const before = mark();
+      expect((await backupStatusRoute.GET!() as Response).status).toBe(403);
+      expectSliceReadOnly(before);
+    } finally {
+      await client.query("DELETE FROM hr_settings WHERE key=$1", ["owner_hr_trash_bin_v1"]);
     }
   });
 
@@ -373,6 +400,17 @@ describe("الفشل المغلق عند نقص الجداول — لا إصلا
     // لا شيء وصل القاعدة بعد الإسقاط سوى محاولات قراءة فاشلة — لا DDL إصلاح
     const slice = recorded.slice(recordedBefore).join("\n");
     expect(slice).not.toMatch(/\b(?:INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE|GRANT|REVOKE|COMMENT|CALL|DO)\b/i);
+  });
+
+  it("missing logout store fails closed without repairing schema in backup reader", async () => {
+    await client.query("ALTER TABLE staff_session_logout_revocations RENAME TO synthetic_missing_logout_table");
+    try {
+      const before = mark();
+      expect((await backupStatusRoute.GET!() as Response).status).toBe(503);
+      expectSliceReadOnly(before);
+    } finally {
+      await client.query("ALTER TABLE synthetic_missing_logout_table RENAME TO staff_session_logout_revocations");
+    }
   });
 
   it("users مُسقط ⇒ المصادقة القرائية تفشل مغلقًا (503) بلا جلسة مزوّرة ولا إصلاح", async () => {

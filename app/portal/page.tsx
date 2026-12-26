@@ -73,21 +73,21 @@ interface PortalPastAppointmentView {
 type StatementFeed = PortalStatement;
 
 const DEFAULT_VISIBLE_SECTIONS: PortalVisibleSectionsView = {
-  profile: true,
-  appointments: true,
-  allowAppointmentConfirm: true,
-  showBookingLink: true,
-  visits: true,
-  treatmentPlans: true,
-  statement: true,
-  prescriptions: true,
-  documents: true,
+  profile: false,
+  appointments: false,
+  allowAppointmentConfirm: false,
+  showBookingLink: false,
+  visits: false,
+  treatmentPlans: false,
+  statement: false,
+  prescriptions: false,
+  documents: false,
   xrayDocuments: false,
-  intake: true,
-  messages: true,
-  allowMessageAttachments: true,
-  allowVoiceMessages: true,
-  announcements: true,
+  intake: false,
+  messages: false,
+  allowMessageAttachments: false,
+  allowVoiceMessages: false,
+  announcements: false,
 };
 
 const PAST_STATUS_LABEL_AR: Record<string, string> = {
@@ -101,18 +101,26 @@ const PAST_STATUS_LABEL_AR: Record<string, string> = {
 export default function PortalPage() {
   const [session, setSession] = useState<PortalSessionInfo | null>(null);
   const [checking, setChecking] = useState(true);
+  const [sessionReadError, setSessionReadError] = useState(false);
   const [tab, setTab] = useState<Tab>("appointments");
   const [lang, setLang] = useState<PortalLang>("ar");
   const [largeText, setLargeText] = useState(false);
   const [offline, setOffline] = useState(false);
 
-  const checkSession = useCallback(async () => {
+  const checkSession = useCallback(async (afterAuthentication = false) => {
     try {
       const response = await fetch("/api/portal/me", { cache: "no-store" });
-      if (response.ok) setSession(await response.json());
-      else setSession(null);
+      if (!response.ok) throw new Error("portal session read failed");
+      const next = await response.json() as PortalSessionInfo;
+      if (!next.visibleSections) throw new Error("portal policy snapshot unavailable");
+      setSession(next);
+      setSessionReadError(false);
     } catch {
       setSession(null);
+      // A successful login, activation or reset already issued a cookie.  On
+      // a transient policy read error, retry that read instead of reusing an
+      // activation/reset token or displaying permissive default sections.
+      setSessionReadError(afterAuthentication);
     } finally {
       setChecking(false);
     }
@@ -175,16 +183,37 @@ export default function PortalPage() {
     return items;
   }, [visible, isEn]);
 
+  // Never mount an owner-hidden tab while the selection effect catches up.
+  const activeTab = availableTabs.some((item) => item.key === tab)
+    ? tab : availableTabs[0].key;
   useEffect(() => {
-    if (availableTabs.length > 0 && !availableTabs.some((t) => t.key === tab)) {
-      setTab(availableTabs[0].key);
-    }
-  }, [availableTabs, tab]);
+    if (session && activeTab !== tab) setTab(activeTab);
+  }, [session, activeTab, tab]);
 
   if (checking) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6 text-sm font-bold text-slate-500">
-        جارٍ التحقق من الجلسة…
+        {isEn ? "Checking your session…" : "جارٍ التحقق من الجلسة…"}
+      </main>
+    );
+  }
+
+  if (sessionReadError) {
+    return (
+      <main dir={isEn ? "ltr" : "rtl"} className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+        <section role="alert" className="max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+          <p className="font-bold text-navy-900">{isEn
+            ? "Unable to load your portal settings. Please retry."
+            : "تعذّر تحميل إعدادات بوابة المريض. يرجى إعادة المحاولة."}</p>
+          <button type="button" data-testid="portal-session-retry" className="rounded-xl bg-navy-900 px-4 py-2 font-bold text-white"
+            onClick={() => { setChecking(true); setSessionReadError(false); void checkSession(true); }}>
+            {isEn ? "Retry" : "إعادة المحاولة"}
+          </button>
+          <button type="button" className="block w-full text-sm font-semibold text-slate-600"
+            onClick={() => setSessionReadError(false)}>
+            {isEn ? "Back to sign in" : "العودة إلى شاشة الدخول"}
+          </button>
+        </section>
       </main>
     );
   }
@@ -192,9 +221,16 @@ export default function PortalPage() {
   if (!session) {
     return (
       <PortalLoginAndTokenScreen
-        onLogin={(next) => {
-          setSession(next);
+        lang={lang}
+        onToggleLang={() => setLang((cur) => (cur === "ar" ? "en" : "ar"))}
+        largeText={largeText}
+        onToggleLargeText={() => setLargeText((v) => !v)}
+        onLogin={() => {
+          // Login/activation/reset replies contain identity only, not the live
+          // owner-controlled section policy or profile. Read the session first.
           setTab("appointments");
+          setChecking(true);
+          void checkSession(true);
         }}
       />
     );
@@ -326,7 +362,7 @@ export default function PortalPage() {
               type="button"
               onClick={() => setTab(option.key)}
               className={
-                tab === option.key
+                activeTab === option.key
                   ? "shrink-0 rounded-xl bg-navy-800 px-3.5 py-2 text-xs font-black text-white shadow-xs ring-2 ring-sky-300/60 sm:text-sm"
                   : "shrink-0 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:border-sky-300 hover:bg-sky-50/40 sm:text-sm"
               }
@@ -336,20 +372,20 @@ export default function PortalPage() {
           ))}
         </nav>
 
-        {tab === "appointments" && <AppointmentsTab readOnly={readOnly} lang={lang} />}
-        {tab === "clinical" && <PortalClinicalSection lang={lang} />}
-        {tab === "prescriptions" && <PortalPrescriptionsSection lang={lang} />}
-        {tab === "statement" && <StatementTab />}
-        {tab === "documents" && <PortalDocumentsSection lang={lang} />}
-        {tab === "intake" && <IntakeTab readOnly={readOnly} lang={lang} />}
-        {tab === "messages" && (
+        {activeTab === "appointments" && <AppointmentsTab readOnly={readOnly} lang={lang} />}
+        {activeTab === "clinical" && <PortalClinicalSection lang={lang} />}
+        {activeTab === "prescriptions" && <PortalPrescriptionsSection lang={lang} />}
+        {activeTab === "statement" && <StatementTab />}
+        {activeTab === "documents" && <PortalDocumentsSection lang={lang} />}
+        {activeTab === "intake" && <IntakeTab readOnly={readOnly} lang={lang} />}
+        {activeTab === "messages" && (
           <MessagesTab
             readOnly={readOnly}
             allowAttachments={visible.allowMessageAttachments}
             allowVoice={visible.allowVoiceMessages}
           />
         )}
-        {tab === "security" && (
+        {activeTab === "security" && (
           <PortalSecuritySection
             readOnly={readOnly}
             lang={lang}

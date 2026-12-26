@@ -128,6 +128,15 @@ beforeAll(async () => {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    CREATE TABLE hr_settings (
+      id SERIAL PRIMARY KEY,
+      key TEXT NOT NULL UNIQUE CHECK (length(btrim(key)) >= 2),
+      value JSONB NOT NULL,
+      description TEXT,
+      effective_from DATE NOT NULL DEFAULT CURRENT_DATE,
+      updated_by TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     CREATE TABLE hr_staff_changes (
       id SERIAL PRIMARY KEY,
       staff_id INTEGER NOT NULL REFERENCES hr_staff(id),
@@ -171,6 +180,7 @@ beforeAll(async () => {
       ('موظف مربوط سابقًا', 'استقبال', 'secretariat', 'active', 'commission', 3, 'syn-owner'),
       ('موظف قائم بلا حساب', 'طبيب', 'doctors', 'active', 'commission', NULL, 'syn-owner');
   `);
+  await db.exec(readFileSync(join(process.cwd(), "migrations/0176_owner_user_trash_guard.sql"), "utf8"));
 }, 45000);
 
 beforeEach(() => {
@@ -546,6 +556,26 @@ describe("POST /api/hr/onboarding fail-closed auth, validation, and atomic commi
     );
     expect(ownerLinkRes.status).toBe(403);
     expect((await ownerLinkRes.json()).code).toBe("owner_account_protected");
+  });
+
+  it("refuses a recoverably archived user link and rolls back new staff creation", async () => {
+    const archived = await db.query<{ id: number }>(
+      "INSERT INTO users(username, display_name, password_hash, role, is_active) VALUES ('syn-archived-link', 'Archived synthetic user', 'scrypt:salt:archive', 'doctor', FALSE) RETURNING id",
+    );
+    const archivedId = archived.rows[0].id;
+    await db.query(
+      "INSERT INTO hr_settings(key, value, updated_by) VALUES ('owner_hr_trash_bin_v1', $1::jsonb, 'syn-owner')",
+      [JSON.stringify({ items: [{ entityKind: "user", entityId: archivedId, restoredAt: null }] })],
+    );
+    const before = (await db.query<{ n: string }>("SELECT count(*)::text AS n FROM hr_staff")).rows[0].n;
+    const res = await postOnboarding(postJson({
+      operation: "commit", staffMode: "create_new", fullName: "Synthetic archived account link",
+      department: "doctors", contractKind: "commission", accountMode: "link_existing", existingUserId: archivedId,
+    }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("user_in_owner_trash");
+    expect((await db.query<{ n: string }>("SELECT count(*)::text AS n FROM hr_staff")).rows[0].n).toBe(before);
+    expect((await db.query("SELECT id FROM hr_staff WHERE user_id=$1", [archivedId])).rows).toEqual([]);
   });
 
   it("links existing staff + existing unlinked user + existing unclaimed active doctor party atomically", async () => {

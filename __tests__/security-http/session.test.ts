@@ -86,7 +86,7 @@ describe("(P2-FIX-1) الاستعادة بعد التحديث — من الخا�
 describe("(P2-FIX-1) طلبات المتصفح العادية — كوكي بلا أي Authorization", () => {
   it("mutation بكوكي + Origin نفسه + بلا Authorization تعبر الحارس (المسار المتصفحي)", async () => {
     // الخروج على المسار نفسه بطلب كوكي صافٍ: 200 من المسار لا 403 من الحارس
-    const response = await authedMutation("/api/auth/logout", h.sessions.doctorA, "POST");
+    const response = await authedMutation("/api/auth/logout", { ...(await loginStaff(TEST_USERS.doctorA.username, TEST_USERS.doctorA.password)), token: "" }, "POST");
     expect([200, 204]).toContain(response.status);
   });
 
@@ -111,7 +111,7 @@ describe("(P2-FIX-1) طلبات المتصفح العادية — كوكي بل�
 
 describe("(P2-FIX-1) الخروج يمحو الكوكي", () => {
   it("logout: Set-Cookie بمDescriptor مطابق وMax-Age=0 (حذف فوري)", async () => {
-    const response = await authedMutation("/api/auth/logout", h.sessions.doctorB, "POST");
+    const response = await authedMutation("/api/auth/logout", { ...(await loginStaff(TEST_USERS.doctorB.username, TEST_USERS.doctorB.password)), token: "" }, "POST");
     expect([200, 204]).toContain(response.status);
     const setCookies = response.headers.getSetCookie?.() ?? [];
     const cleared = setCookies.find((c) => c.startsWith("aqlan_flow_session="));
@@ -159,5 +159,30 @@ describe("(P2-FIX-1) Bearer مسار صريح للتطبيقات الخارجي�
       headers: { Authorization: `Bearer ${h.sessions.admin.token}` },
     });
     expect(response.status).toBe(401);
+  });
+});
+
+describe("durable session logout", () => {
+  it("revokes only the selected signed session against cookie and bearer replay", async () => {
+    const first = await loginStaff(TEST_USERS.doctorA.username, TEST_USERS.doctorA.password);
+    const second = await loginStaff(TEST_USERS.doctorA.username, TEST_USERS.doctorA.password);
+    const token = decodeURIComponent(first.cookie.split("=")[1]);
+    expect(first.cookie).not.toBe(second.cookie);
+    const authorization = { Authorization: `Bearer ${token}` };
+    const me = (headers: Record<string,string>) => fetch(`${baseUrl}/api/auth/me`, { headers });
+    expect((await me(authorization)).status).toBe(200);
+    const out = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: "POST", headers: { ...authorization, Cookie: second.cookie },
+    });
+    expect(out.status).toBe(200);
+    expect(out.headers.getSetCookie()).toEqual([]);
+    expect((await me(authorization)).status).toBe(401);
+    expect((await me({ Cookie: first.cookie })).status).toBe(401);
+    expect((await me({ ...authorization, Cookie: second.cookie })).status).toBe(401);
+    expect((await me({ Authorization: "Bearer", Cookie: second.cookie })).status).toBe(401);
+    expect((await me({ Cookie: second.cookie })).status).toBe(200);
+    expect((await fetch(`${baseUrl}/api/auth/logout`, { method: "POST", headers: authorization })).status).toBe(200);
+    expect((await me({ Cookie: second.cookie })).status).toBe(200);
+    expect((await me({ Cookie: h.sessions.admin.cookie })).status).toBe(200);
   });
 });

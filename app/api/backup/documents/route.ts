@@ -1,14 +1,12 @@
 import { NextResponse } from "next/server";
 import { createGzip } from "node:zlib";
 import { Readable } from "node:stream";
-import { CLINIC_TIME_ZONE, documentsForArchive, recordAudit } from "@/lib/db";
+import { CLINIC_TIME_ZONE, documentsForArchive } from "@/lib/db";
 import { clinicDateString } from "@/lib/schedule";
 import { readFileByKey, storageStatus } from "@/lib/files";
-import { isAdmin } from "@/lib/roles";
 import { safeEntryName, tarEnd, tarHeader, tarPadding } from "@/lib/tar";
 import { requireSession } from "@/lib/session";
-import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
-import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
+import { fullBackupDownloadDecision, FULL_BACKUP_NO_STORE, recordFullBackupStart } from "@/lib/full-backup-grant";
 
 export const dynamic = "force-dynamic";
 
@@ -28,18 +26,10 @@ export async function GET() {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
-    return NextResponse.json({ message: "النسخ الاحتياطي للمدير وحده." }, { status: 403 });
-  }
-  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
-  if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
-    return NextResponse.json(
-      { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — يُحجب تنزيل أرشيف المستندات لحين عودة الخدمة." },
-      { status: 503 },
-    );
-  }
-  if (!ownerAuth.isVerifiedOwner && !(await hasLiveStaffRolePermission(session, "canExportData"))) {
-    return staffRolePermissionDenied(session.role, "canExportData");
+  const decision = await fullBackupDownloadDecision(session);
+  if (decision !== 200) {
+    return NextResponse.json({ message: decision === 503 ? "تعذّر التحقق من صلاحية النسخ الاحتياطي الآن." : "تنزيل النسخ الاحتياطية للمالك أو لمن فوّضه صراحةً فقط." },
+      { status: decision, headers: FULL_BACKUP_NO_STORE });
   }
 
   const storage = await storageStatus();
@@ -85,14 +75,16 @@ export async function GET() {
     yield tarEnd();
   }
 
-  void recordAudit({
+  if (!(await recordFullBackupStart({
     action: "backup.download",
     entity: "patient_documents",
     entityLabel: `أرشيف الأشعة — ${rows.length} ملفًّا`,
     details: { عدد_الملفات: rows.length },
     actor: session.username,
     actorRole: session.role,
-  });
+  }))) {
+    return NextResponse.json({ message: "تعذّر تسجيل بدء تنزيل النسخة؛ لم تُرسل أي بيانات." }, { status: 503, headers: FULL_BACKUP_NO_STORE });
+  }
 
   const gzip = createGzip();
   const stream = Readable.from(blocks()).pipe(gzip);

@@ -112,6 +112,7 @@ export function SessionProvider({ value, children }: {
   const [session, setSessionState] = useState<SessionInfo | null>(() => value ?? null);
   const [ready, setReady] = useState(Boolean(value));
   const sessionEpochRef = useRef(0);
+  const logoutPendingRef = useRef(false);
 
   const setSession = useCallback((newSession: SessionInfo | null) => {
     /* الحالة في الذاكرة فقط — لا كتابة توكن ولا جلسة في localStorage.
@@ -163,6 +164,7 @@ export function SessionProvider({ value, children }: {
   );
 
   const refreshSession = useCallback(async () => {
+    if (logoutPendingRef.current) return;
     const epoch = ++sessionEpochRef.current;
     try {
       const response = await fetch("/api/auth/me", {
@@ -204,12 +206,15 @@ export function SessionProvider({ value, children }: {
   const switchRole = process.env.NODE_ENV === "production" ? null : switchRoleCallback;
 
   const logout = useCallback(async () => {
-    sessionEpochRef.current += 1;
-    setSessionState(null);
+    if (logoutPendingRef.current) throw new Error("إنهاء الجلسة قيد التنفيذ.");
+    logoutPendingRef.current = true;
+    const epoch = ++sessionEpochRef.current;
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
-    } catch {
-      // ignore
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("تعذّر إنهاء الجلسة.");
+      if (epoch === sessionEpochRef.current) setSessionState(null);
+    } finally {
+      logoutPendingRef.current = false;
     }
   }, []);
 

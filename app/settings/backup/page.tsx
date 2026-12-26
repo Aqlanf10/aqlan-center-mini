@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
 import { DeviceBackupRestorePanel } from "@/components/settings/DeviceBackupRestorePanel";
+import { useSession } from "@/components/SessionProvider";
 
 interface BackupRecord {
   backupId: string;
@@ -83,8 +84,21 @@ async function json(response: Response): Promise<Record<string, unknown>> {
 }
 
 export default function BackupRecoveryPage() {
+  const session = useSession();
+  const isVerifiedOwner = session?.role === "admin" && session?.isOwner === true;
+  const canViewBackup =
+    session?.role === "admin" &&
+    (isVerifiedOwner ||
+      (session.effectivePermissions?.canExportData !== false &&
+        session.effectivePermissions?.canViewSettings !== false));
+  const canManageBackup =
+    session?.role === "admin" &&
+    (isVerifiedOwner ||
+      (session.effectivePermissions?.canExportData !== false &&
+        session.effectivePermissions?.canEditOperationalSettings !== false));
   const [data, setData] = useState<BackupPayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [accessDenied, setAccessDenied] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -93,10 +107,28 @@ export default function BackupRecoveryPage() {
   const [restoreTarget, setRestoreTarget] = useState<BackupRecord | null>(null);
 
   const load = useCallback(async () => {
+    if (!session) return;
+    if (!canViewBackup) {
+      setData(null);
+      setAccessDenied("هذه الشاشة محصورة بالمالك المعتمد أو من يملك صلاحية النسخ الاحتياطي.");
+      setLoading(false);
+      return;
+    }
     setLoading(true);
+    setAccessDenied(null);
     try {
       const response = await fetch("/api/settings/backup", { cache: "no-store" });
       const payload = await json(response);
+      if (response.status === 401 || response.status === 403) {
+        setData(null);
+        setAccessDenied(
+          typeof payload.message === "string"
+            ? payload.message
+            : "إدارة النسخ الاحتياطي صلاحية حصرية للمالك المعتمد.",
+        );
+        setError(null);
+        return;
+      }
       if (!response.ok) throw new Error(typeof payload.message === "string" ? payload.message : "تعذّر تحميل النسخ.");
       setData(payload as unknown as BackupPayload);
       setError(null);
@@ -105,7 +137,7 @@ export default function BackupRecoveryPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [session, canViewBackup]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -173,11 +205,36 @@ export default function BackupRecoveryPage() {
     }
   };
 
+  if (session && (!canViewBackup || accessDenied)) {
+    return (
+      <main className="mx-auto max-w-3xl p-4 pb-16" dir="rtl">
+        <section
+          data-testid="settings-subpage-denied"
+          role="alert"
+          className="mt-8 rounded-2xl border border-amber-200 bg-white p-6 text-right shadow-sm"
+        >
+          <h1 className="text-base font-black text-navy-950">غير مصرح بالوصول إلى إدارة النسخ والاستعادة</h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            {accessDenied ?? "هذه الشاشة محصورة بالمالك المعتمد فقط."}
+          </p>
+          <div className="mt-4">
+            <Link
+              href="/settings"
+              className="inline-flex items-center rounded-xl bg-navy-950 px-4 py-2 text-xs font-bold text-white hover:bg-navy-800"
+            >
+              العودة إلى الإعدادات
+            </Link>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <main className="mx-auto max-w-5xl p-4 pb-20" dir="rtl">
       <PageHeader
         title="إدارة النسخ والاستعادة"
-        subtitle="للمدير فقط — النسخ Verified، الحذف المحمي، واختبار الاستعادة المعزول"
+        subtitle="للمالك المعتمد — النسخ Verified، الحذف المحمي، واختبار الاستعادة المعزول"
         links={[
           { href: "/settings", label: "‹ الإعدادات" },
           { href: "/settings/backup", label: "إدارة النسخ", current: true },
@@ -200,10 +257,12 @@ export default function BackupRecoveryPage() {
               className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">
               تحديث
             </button>
-            <button type="button" onClick={() => void runBackup()} disabled={busy !== null}
-              className="rounded-xl bg-navy-950 px-4 py-2 text-xs font-black text-white disabled:opacity-50">
-              {busy === "backup" ? "جارٍ النسخ…" : "نسخ الآن"}
-            </button>
+            {canManageBackup ? (
+              <button type="button" onClick={() => void runBackup()} disabled={busy !== null}
+                className="rounded-xl bg-navy-950 px-4 py-2 text-xs font-black text-white disabled:opacity-50">
+                {busy === "backup" ? "جارٍ النسخ…" : "نسخ الآن"}
+              </button>
+            ) : null}
           </div>
         </div>
       </section>
@@ -263,21 +322,23 @@ export default function BackupRecoveryPage() {
                     </p>
                     <p className="mt-1 font-mono text-[10px] text-slate-400" dir="ltr">SHA {record.archiveSha256.slice(0, 16)}…</p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" disabled={!data.restore.available || busy !== null}
-                      onClick={() => { setRestoreTarget(record); setDeleteTarget(null); }}
-                      className="rounded-xl border border-brand-blue bg-white px-3 py-2 text-xs font-black text-brand-blue disabled:opacity-40">
-                      {restoring ? "جارٍ الاختبار…" : "اختبار الاستعادة"}
-                    </button>
-                    <button type="button" disabled={Boolean(record.deletionProtection) || busy !== null}
-                      onClick={() => { setDeleteTarget(record); setRestoreTarget(null); setDeleteReason(""); }}
-                      className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-black text-red-700 disabled:opacity-40">
-                      {deleting ? "جارٍ الحذف…" : "حذف النسخة"}
-                    </button>
-                  </div>
+                  {canManageBackup ? (
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={!data.restore.available || busy !== null}
+                        onClick={() => { setRestoreTarget(record); setDeleteTarget(null); }}
+                        className="rounded-xl border border-brand-blue bg-white px-3 py-2 text-xs font-black text-brand-blue disabled:opacity-40">
+                        {restoring ? "جارٍ الاختبار…" : "اختبار الاستعادة"}
+                      </button>
+                      <button type="button" disabled={Boolean(record.deletionProtection) || busy !== null}
+                        onClick={() => { setDeleteTarget(record); setRestoreTarget(null); setDeleteReason(""); }}
+                        className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-black text-red-700 disabled:opacity-40">
+                        {deleting ? "جارٍ الحذف…" : "حذف النسخة"}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
 
-                {restoreTarget?.backupId === record.backupId ? (
+                {canManageBackup && restoreTarget?.backupId === record.backupId ? (
                   <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3">
                     <p className="text-xs font-black text-amber-900">تأكيد Restore Drill</p>
                     <p className="mt-1 text-[11px] leading-relaxed text-amber-800">
@@ -294,7 +355,7 @@ export default function BackupRecoveryPage() {
                   </div>
                 ) : null}
 
-                {deleteTarget?.backupId === record.backupId ? (
+                {canManageBackup && deleteTarget?.backupId === record.backupId ? (
                   <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3">
                     <p className="text-xs font-black text-red-900">حذف نهائي من القرص الدائم</p>
                     <p className="mt-1 text-[11px] text-red-800">السجل سيبقى كشهادة حذف، لكن ملف الأرشيف نفسه سيُزال لتحرير المساحة.</p>
@@ -326,7 +387,7 @@ export default function BackupRecoveryPage() {
         <strong>حماية المساحة والرجوع:</strong> أحدث نسخة Verified والنسخة الوحيدة لا يمكن حذفها. الحذف اليدوي لا يغيّر قاعدة البيانات، والاستعادة النهائية إلى Production لا تتم تلقائيًا من هذه الصفحة.
       </section>
 
-      <DeviceBackupRestorePanel />
+      {isVerifiedOwner ? <DeviceBackupRestorePanel /> : null}
 
       <div className="mt-4">
         <Link href="/settings" className="text-xs font-bold text-brand-blue">العودة إلى الإعدادات المركزية</Link>
