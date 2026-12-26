@@ -1206,7 +1206,6 @@ function CreateCategoryModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          key: undefined,
           name: name.trim(),
           categoryGroup: finalGroup,
           accountCode: accountCode.trim(),
