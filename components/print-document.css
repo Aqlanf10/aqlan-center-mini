@@ -88,6 +88,25 @@
    table-header copies and multi-lab/modal duplicates. Contracts use the same
    fixed physical size: the owner explicitly superseded table-height sizing. */
 .print-document-watermark { display: none; }
+/* Statement previews must not shrink the decorative logo to the height of a
+   short payment table. Use the same single page-owned mark as printing.
+   Scope to dedicated statement routes, never other reports or app screens. */
+@media screen {
+  body:has(.print-root :is(.statement-sheet, .sheet-report[data-report="patient-statement"])) > .print-document-watermark[data-logo-state="ready"] {
+    display: block;
+    position: absolute;
+    left: 50%; top: min(50vh, 110mm);
+    width: 106mm; height: 90mm;
+    max-width: 65vw;
+    transform: translate(-50%, -50%);
+    opacity: .15;
+    z-index: 10;
+    pointer-events: none; user-select: none;
+    mix-blend-mode: multiply;
+  }
+  body:has(> .print-document-watermark[data-logo-state="ready"]) .print-root :is(.statement-sheet, .sheet-report[data-report="patient-statement"]) .print-table-watermark { display: none; }
+}
+.print-document-watermark-image { display: block; width: 100%; height: 100%; object-fit: contain; }
 @media print {
   body:has(.print-brand-header) > .print-document-watermark {
     display: block;
@@ -102,7 +121,11 @@
     mix-blend-mode: multiply;
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
-  .print-document-watermark-image { display: block; width: 100%; height: 100%; object-fit: contain; }
+  /* A4 statement only: enlarge the watermark without altering page flow,
+     text, table geometry, or the standard header/other document marks. */
+  body:has(.print-brand-header):has(.print-root :is(.statement-sheet, .sheet-report[data-report="patient-statement"])) > .print-document-watermark {
+    width: 106mm; height: 90mm;
+  }
   /* Keep the logical compact sheet's midpoint on operator-selected A4 stock;
      this changes neither the paper size nor document flow. */
   body:has(.print-brand-header):has(.sheet-a6) > .print-document-watermark { top: min(50%, 66mm); width: 52mm; height: 44mm; }

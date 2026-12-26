@@ -6,6 +6,7 @@ import {
   authedGet,
   authedMutation,
   TEST_USERS,
+  loginStaff,
   TEST_PATIENTS,
 } from "./_server";
 
@@ -163,7 +164,7 @@ describe("حارس الـmutations — الطلبات المعتمدة بالك�
   });
 
   it("same-origin (Origin مطابق + Sec-Fetch-Site نفس الموقع) ⇒ يعبر الحارس", async () => {
-    const response = await authedMutation("/api/auth/logout", h.sessions.admin, "POST");
+    const response = await authedMutation("/api/auth/logout", { ...(await loginStaff(TEST_USERS.admin.username, TEST_USERS.admin.password)), token: "" }, "POST");
     // نجاح الحارس: الطلب يصل المسار — logout يرد 200 بجسم ok
     expect([200, 204]).toContain(response.status);
   });

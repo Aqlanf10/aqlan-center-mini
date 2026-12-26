@@ -12,6 +12,7 @@ import {
   type OrthoWorkspaceTabId,
 } from "@/lib/ortho-workspace-types";
 import { useOrthoPermissions } from "./useOrthoPermissions";
+import { rebaseQueuedOrthoWorkspace } from "@/lib/ortho-workspace-autosave";
 import { useSession } from "@/components/SessionProvider";
 import { MiniCephAnalysis, type MiniCephInput, type MiniCephSavedTrace } from "./MiniCephAnalysis";
 import { MiniCephArchive } from "./MiniCephArchive";
@@ -137,8 +138,15 @@ function PatientWorkspace({
   const latestRecordRef = useRef<OrthoWorkspaceRecord>(record);
   const loadTicket = useRef(0);
   const saveInFlight = useRef(false);
+  const routineSaveInFlight = useRef(false);
+  const dirtyWorkspace = useRef(false);
+  const workspaceDisposed = useRef(false);
   const [loadedTicket, setLoadedTicket] = useState(0);
   const [sendingWorkspace, setSendingWorkspace] = useState(false);
+  const [allowInputWhileSending, setAllowInputWhileSending] = useState(false);
+  // Ordinary form edits can queue. Media/measurement commands still require an
+  // exclusive, confirmed revision and keep their existing input lock.
+  const canQueueFormEdits = ["overview", "questionnaire", "exam", "diagnosis", "plan", "retention"].includes(activeTab);
 
   const invalidateWorkspaceRead = useCallback(() => { loadTicket.current++; }, []);
 
@@ -156,13 +164,15 @@ function PatientWorkspace({
   const canViewPhotos = sessionRole !== "reception" && perms.can("photos.view") && perms.canField("previousPhotos");
 
   const loadWorkspaceAndLiveContext = useCallback(async () => {
+    // Never invalidate the active draft or overwrite it with a read while it
+    // has unconfirmed edits (including after a network or revision error).
+    if (dirtyWorkspace.current || autosaveTimer.current || saveInFlight.current) return;
     const ticket = ++loadTicket.current;
     if (!needsExtendedWorkspace || permissionsLoading) return;
     if (!canReadWorkspace) {
       setLoadingWorkspace(false);
       return;
     }
-    if (autosaveTimer.current || saveInFlight.current) return;
     setLoadingWorkspace(true);
     setWorkspaceReadError(null);
     try {
@@ -235,17 +245,25 @@ function PatientWorkspace({
     return () => window.removeEventListener(PATIENT_DOCUMENTS_CHANGED_EVENT, onDocsChanged);
   }, [patientId, canViewPhotos]);
 
-  const persistWorkspace = useCallback(async (next: OrthoWorkspaceRecord): Promise<{ ok: true } | { ok: false; message: string }> => {
-    if (saveInFlight.current || next.patientId !== patientId) {
+  const persistWorkspace = useCallback(async function persist(
+    next: OrthoWorkspaceRecord,
+    allowQueuedEdits = false,
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
+    if (workspaceDisposed.current || saveInFlight.current || next.patientId !== patientId ||
+        next.orthoCaseId !== latestRecordRef.current.orthoCaseId || next.revision !== latestRecordRef.current.revision) {
       return { ok: false, message: "يوجد حفظ قيد التنفيذ حاليًا؛ انتظر لحظة ثم أعد المحاولة." };
     }
     if (autosaveTimer.current) { clearTimeout(autosaveTimer.current); autosaveTimer.current = null; }
+    const draftAtStart = latestRecordRef.current;
     saveInFlight.current = true;
+    routineSaveInFlight.current = allowQueuedEdits;
     setSendingWorkspace(true);
+    setAllowInputWhileSending(allowQueuedEdits);
     setSavingState("saving");
     setSaveError(null);
     const scope = next.orthoCaseId;
     const search = scope === null ? "" : `?orthoCaseId=${scope}`;
+    let followUp = false;
     try {
       // Scanner versions are owned by the append operation. Echoing a growing
       // history on every routine edit would consume the whole-form body limit.
@@ -260,35 +278,86 @@ function PatientWorkspace({
       });
       const data = await res.json().catch(() => null) as { workspace?: OrthoWorkspaceRecord; message?: string } | null;
       if (!res.ok) throw new Error(data?.message ?? "تعذّر حفظ بيانات وحدة التقويم.");
-      if (!data?.workspace || data.workspace.patientId !== patientId || data.workspace.orthoCaseId !== scope) {
-        throw new Error("لا تتطابق نتيجة الحفظ مع الحالة المختارة.");
+      if (!data?.workspace || data.workspace.patientId !== patientId || data.workspace.orthoCaseId !== scope ||
+          data.workspace.revision !== next.revision + 1) {
+        throw new Error("لا تتطابق نتيجة الحفظ مع إصدار الحالة المختارة.");
       }
-      if (latestRecordRef.current.patientId !== patientId || latestRecordRef.current.orthoCaseId !== scope) {
-        return { ok: false, message: "تغيّرت الحالة المفتوحة أثناء الحفظ." };
+      if (workspaceDisposed.current) return { ok: false, message: "تغيّرت الحالة المفتوحة أثناء الحفظ." };
+      const queued = latestRecordRef.current;
+      if (queued.patientId !== patientId || queued.orthoCaseId !== scope) {
+        throw new Error("تغيّرت الحالة المفتوحة أثناء الحفظ.");
       }
-      setRecord(data.workspace);
-      latestRecordRef.current = data.workspace;
-      setSavingState("saved");
+      if (allowQueuedEdits && queued !== draftAtStart) {
+        // Only rebase changes made during this request onto its *confirmed*
+        // response. Never advance an arbitrary stale snapshot's revision.
+        const rebased = rebaseQueuedOrthoWorkspace(next, queued, data.workspace);
+        if (!rebased) {
+          throw new Error("تعارضت تعديلاتك الجديدة مع نتيجة الحفظ. لم تُكتب فوق السجل المعتمد.");
+        }
+        latestRecordRef.current = rebased;
+        setRecord(rebased);
+        followUp = rebased !== data.workspace;
+        if (!followUp) {
+          dirtyWorkspace.current = false;
+          setSavingState("saved");
+        }
+      } else {
+        latestRecordRef.current = data.workspace;
+        setRecord(data.workspace);
+        dirtyWorkspace.current = false;
+        setSavingState("saved");
+      }
       return { ok: true };
     } catch (error) {
       const msg = error instanceof Error ? error.message : "تعذّر الاتصال بالخادم لحفظ ملف التقويم.";
-      setSavingState("error");
-      setSaveError(msg);
+      if (!workspaceDisposed.current) {
+        setSavingState("error");
+        setSaveError(dirtyWorkspace.current
+          ? `${msg} تعديلاتك غير المحفوظة باقية في هذه الصفحة؛ لا تغلقها قبل التحقق من الحفظ.`
+          : msg);
+      }
       return { ok: false, message: msg };
     } finally {
+      routineSaveInFlight.current = false;
       saveInFlight.current = false;
-      setSendingWorkspace(false);
+      if (!workspaceDisposed.current) {
+        setSendingWorkspace(false);
+        setAllowInputWhileSending(false);
+        if (followUp) {
+          // Keep the dirty state and navigation guard set across requests, and
+          // debounce further edits against the newly confirmed revision.
+          autosaveTimer.current = setTimeout(() => {
+            autosaveTimer.current = null;
+            void persist(latestRecordRef.current, true);
+          }, 750);
+        }
+      }
     }
   }, [patientId]);
 
   useEffect(() => {
-    return () => { if (autosaveTimer.current) clearTimeout(autosaveTimer.current); };
+    workspaceDisposed.current = false;
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (dirtyWorkspace.current || saveInFlight.current || autosaveTimer.current) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => {
+      workspaceDisposed.current = true;
+      if (autosaveTimer.current) {
+        clearTimeout(autosaveTimer.current);
+        autosaveTimer.current = null;
+      }
+      window.removeEventListener("beforeunload", beforeUnload);
+    };
   }, []);
 
   const canLeavePane = useCallback(() => canLeaveMiniOrthoPane(
     activeTab === "sessions" ? nativePaneGuard.current : activeTab === "analysis"
       ? () => (analysisPaneGuard.current?.() ?? true) && (castPaneGuard.current?.() ?? true) && (frontalPaneGuard.current?.() ?? true) && (facialPaneGuard.current?.() ?? true) : null,
-    !!autosaveTimer.current, saveInFlight.current, savingState === "error",
+    dirtyWorkspace.current || !!autosaveTimer.current, saveInFlight.current, savingState === "error",
   ), [activeTab, savingState]);
   useEffect(() => onNavigationGuardChange?.(canLeavePane), [onNavigationGuardChange, canLeavePane]);
   const registerNativePaneGuard = useCallback((guard: () => boolean) => {
@@ -335,7 +404,7 @@ function PatientWorkspace({
     if (unresolvedMeasurementSave.current) throw new Error("أعد فتح الحالة للتأكد من نتيجة الحفظ السابق قبل محاولة أخرى.");
     if (loadTicket.current !== loadedTicket || current.patientId !== patientId || current.orthoCaseId === null ||
       !cephDocuments.some(doc => doc.caseId === current.orthoCaseId && doc.documentId === trace.documentId && doc.stage === trace.stage) ||
-      !perms.can("measurements.perform") || saveInFlight.current || autosaveTimer.current) {
+      !perms.can("measurements.perform") || saveInFlight.current || autosaveTimer.current || dirtyWorkspace.current) {
       throw new Error("الحالة غير جاهزة للحفظ. راجع الحالة والصلاحيات.");
     }
     saveInFlight.current = true;
@@ -382,7 +451,7 @@ function PatientWorkspace({
   const reviewCephTrace = useCallback(async (trace: MiniCephSavedTrace, review: "first" | "second") => {
     const current = latestRecordRef.current;
     if (unresolvedMeasurementSave.current || loadTicket.current !== loadedTicket || current.patientId !== patientId ||
-      current.orthoCaseId === null || !perms.can("ceph.approve") || saveInFlight.current || autosaveTimer.current ||
+      current.orthoCaseId === null || !perms.can("ceph.approve") || saveInFlight.current || autosaveTimer.current || dirtyWorkspace.current ||
       !cephDrafts.some(row => row.id === trace.id && row.version === trace.version)) {
       throw new Error("حدّث الحالة قبل اعتماد الرسم المحفوظ.");
     }
@@ -434,7 +503,7 @@ function PatientWorkspace({
     const current = latestRecordRef.current;
     if (unresolvedMeasurementSave.current) throw new Error("حدّث الصفحة للتحقق من الحفظ السابق قبل محاولة أخرى.");
     if (loadTicket.current !== loadedTicket || current.patientId !== patientId || current.orthoCaseId === null ||
-        !perms.can("cast_drafts.edit") || !perms.canSection("cast_drafts") || saveInFlight.current || autosaveTimer.current) {
+        !perms.can("cast_drafts.edit") || !perms.canSection("cast_drafts") || saveInFlight.current || autosaveTimer.current || dirtyWorkspace.current) {
       throw new Error("الحالة غير جاهزة للحفظ. راجع الحالة والصلاحيات.");
     }
     saveInFlight.current = true;
@@ -503,7 +572,7 @@ function PatientWorkspace({
         !frontalPhotos.some(photo => photo.caseId === current.orthoCaseId && photo.documentId === frontal.documentId
           && photo.stage === frontal.stage) || !perms.can("records.edit") || !perms.can("photos.view") ||
         !perms.can("measurements.perform") || !perms.canField("previousPhotos") || !perms.canSection("frontal_drafts") ||
-        saveInFlight.current || autosaveTimer.current) {
+        saveInFlight.current || autosaveTimer.current || dirtyWorkspace.current) {
       throw new Error("الحالة غير جاهزة للحفظ. راجع الحالة والصلاحيات.");
     }
     saveInFlight.current = true;
@@ -576,7 +645,7 @@ function PatientWorkspace({
         !facialPhotos.some(photo => photo.caseId === current.orthoCaseId && photo.documentId === facial.documentId
           && photo.stage === facial.stage) || !perms.can("records.edit") || !perms.can("photos.view") ||
         !perms.can("measurements.perform") || !perms.canField("previousPhotos") || !perms.canSection("frontal_drafts") ||
-        saveInFlight.current || autosaveTimer.current) {
+        saveInFlight.current || autosaveTimer.current || dirtyWorkspace.current) {
       throw new Error("الحالة غير جاهزة للحفظ. راجع الحالة والصلاحيات.");
     }
     saveInFlight.current = true;
@@ -652,7 +721,7 @@ function PatientWorkspace({
     return { drafts, save: async entry => {
       const current = latestRecordRef.current;
       if (loadTicket.current !== loadedTicket || current.patientId !== patientId || current.orthoCaseId !== doc.orthoCaseId ||
-        unresolvedMeasurementSave.current || saveInFlight.current || autosaveTimer.current || savingState === "error") {
+        unresolvedMeasurementSave.current || saveInFlight.current || autosaveTimer.current || dirtyWorkspace.current || savingState === "error") {
         throw new Error("تحقق من الحالة واكتمال الحفظ السابق قبل إضافة إصدار.");
       }
       saveInFlight.current = true;
@@ -713,7 +782,8 @@ function PatientWorkspace({
 
   const handleOrthoCoreUpdate = useCallback(
     (nextCase: PatientCase, timelineMsg?: { ar: string; en: string }) => {
-      if (loadingWorkspace || workspaceReadError || !workspaceMatchesCase || loadedTicket !== loadTicket.current || saveInFlight.current) return;
+      if (loadingWorkspace || workspaceReadError || !workspaceMatchesCase || loadedTicket !== loadTicket.current ||
+          (saveInFlight.current && !(routineSaveInFlight.current && canQueueFormEdits))) return;
       if (!perms.can("records.edit") && !perms.can("records.create")) return;
 
       // Synchronize only the clinical sources the doctor has just edited. A
@@ -771,19 +841,24 @@ function PatientWorkspace({
       setRecord(updatedRecord);
       latestRecordRef.current = updatedRecord;
 
-      if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
+      dirtyWorkspace.current = true;
+      // A failed write may have reached the server. Keep the visible draft,
+      // require an explicit retry, and never autosave using an unverified revision.
+      if (savingState === "error") return;
       setSavingState("saving");
+      if (saveInFlight.current) return; // the confirmed response schedules the queued draft
+      if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
       autosaveTimer.current = setTimeout(() => {
         autosaveTimer.current = null;
-        void persistWorkspace(updatedRecord);
+        void persistWorkspace(latestRecordRef.current, canQueueFormEdits);
       }, 750);
     },
-    [perms, actorName, orthoRole, lang, activeTab, persistWorkspace, loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, orthoCoreDraft],
+    [perms, actorName, orthoRole, lang, activeTab, persistWorkspace, loadingWorkspace, workspaceReadError, workspaceMatchesCase, loadedTicket, orthoCoreDraft, canQueueFormEdits, savingState],
   );
 
   const handleSelectDentitionStage = useCallback(
     async (option: { valueAr: string; status: "normal" | "finding" }) => {
-      if (loadingWorkspace || workspaceReadError || !workspaceMatchesCase || loadedTicket !== loadTicket.current || saveInFlight.current) {
+      if (loadingWorkspace || workspaceReadError || !workspaceMatchesCase || loadedTicket !== loadTicket.current || saveInFlight.current || dirtyWorkspace.current) {
         throw new Error("انتظر اكتمال تحميل أو حفظ الحالة قبل تحديث مرحلة الأسنان.");
       }
       if (!perms.can("records.edit") && !perms.can("records.create") && !perms.can("cast_drafts.edit")) {
@@ -988,8 +1063,8 @@ function PatientWorkspace({
               {needsExtendedWorkspace && activeTab !== "analysis" && !isBlindOnly && canEdit && !readOnlyForm ? (
                 <button
                   type="button"
-                  disabled={loadingWorkspace || Boolean(workspaceReadError) || !workspaceMatchesCase}
-                  onClick={() => void persistWorkspace(latestRecordRef.current)}
+                  disabled={loadingWorkspace || Boolean(workspaceReadError) || !workspaceMatchesCase || sendingWorkspace}
+                  onClick={() => void persistWorkspace(latestRecordRef.current, canQueueFormEdits)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-brand-orange hover:bg-accent-600 text-white rounded-lg whitespace-nowrap shrink-0"
                 >
                   <Save className="w-3.5 h-3.5" />
@@ -1048,7 +1123,7 @@ function PatientWorkspace({
             جارٍ تحميل مساحة عمل التقويم…
           </div>
         ) : (
-          <fieldset key={activeTab === "sessions" ? "sessions" : liveCase?.id ?? "intake"} disabled={readOnlyForm || (sendingWorkspace && activeTab !== "sessions")} className="min-w-0">
+          <fieldset key={activeTab === "sessions" ? "sessions" : liveCase?.id ?? "intake"} disabled={readOnlyForm || (sendingWorkspace && !allowInputWhileSending && activeTab !== "sessions")} className="min-w-0">
             {activeTab === "overview" && perms.canSection("overview") && (
               <OverviewTab
                 nativeCase={Boolean(liveCase)}

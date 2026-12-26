@@ -105,6 +105,7 @@ export interface OwnerTrashCandidatesView {
     readonly visitDate: string;
     readonly status: string;
   }>;
+  readonly users: ReadonlyArray<{ readonly id: number; readonly username: string; readonly displayName: string }>;
   readonly labOrders: ReadonlyArray<{
     readonly id: number;
     readonly workType: string;
@@ -278,6 +279,7 @@ export async function loadOwnerTrashBinView(
   const activeAppointments = activeSetFor(ledgerItems, "appointment");
   const activeVisits = activeSetFor(ledgerItems, "visit");
   const activeLabOrders = activeSetFor(ledgerItems, "lab_order");
+  const activeUsers = activeSetFor(ledgerItems, "user");
 
   const hasPatientsTable = await tableExists(client, "patients");
   const hasStaffTable = await tableExists(client, "hr_staff");
@@ -513,6 +515,13 @@ export async function loadOwnerTrashBinView(
       }));
   }
 
+  const users = (await client.query<{id: number; username: string; display_name: string}>(
+    "SELECT id, username, display_name FROM users WHERE NOT is_active AND role <> 'admin' AND NOT (id = ANY($1::int[])) ORDER BY id DESC LIMIT 50",
+    [[...activeUsers]],
+  )).rows.map(row => ({
+    id: Number(row.id), username: row.username, displayName: row.display_name,
+  }));
+
   return {
     retentionDays: OWNER_HR_TRASH_RETENTION_DAYS,
     autoPurge: false,
@@ -529,7 +538,113 @@ export async function loadOwnerTrashBinView(
       appointments,
       visits,
       labOrders,
+      users,
     },
+  };
+}
+
+/**
+ * A user is hidden only, never deleted. Only a disabled non-admin that has
+ * never been linked/used is eligible; restoration keeps disabled status.
+ * Lock the row during the actual mutation and recompute the entire preview.
+ */
+async function evaluateUserImpact(client: DbClient, entityId: number,
+  ledger: readonly StoredTrashItem[], ownerUserId: number | null,
+  lockRows: boolean): Promise<OwnerTrashImpactPreview> {
+  const cols = await getTableColumns(client, "users");
+  const party = cols.has("party_id") ? "party_id" : "NULL::integer AS party_id";
+  const { rows: [user] } = await client.query<{
+    id: number; username: string; display_name: string; role: string;
+    is_active: boolean; party_id: number | null; row_revision: string;
+  }>(`SELECT id, username, display_name, role, is_active, ${party}, xmin::text AS row_revision
+       FROM users WHERE id=$1 ${lockRows ? "FOR UPDATE" : ""}`, [entityId]);
+  if (!user) throw new OwnerHrContractTrashError("user_not_found", 404, "حساب المستخدم المطلوب غير موجود.");
+  const blockers: OwnerTrashBlocker[] = [];
+  if (ownerUserId === entityId) blockers.push({ code: "owner_account_protected", message: "حساب المالك المحمي مصون ولا يجوز حذفه أو تعطيله." });
+  if (user.role === "admin") blockers.push({ code: "admin_account_protected", message: "الحساب الإداري محمي؛ استخدم التعطيل الموثق من /settings/users." });
+  if (user.is_active) blockers.push({ code: "user_active", message: "عطّل الحساب من /settings/users أولاً، ثم أعد المعاينة." });
+  if (activeSetFor(ledger, "user").has(entityId)) blockers.push({ code: "already_in_trash", message: "الحساب موجود في سلة المالك." });
+  if (user.party_id !== null) blockers.push({ code: "user_has_clinician_party", message: "الحساب مرتبط بجهة قائمة؛ احفظ الارتباط والتاريخ واستخدم تعطيل الدخول." });
+  let linked = 0;
+  let actorHistory = 0;
+  if (blockers.length === 0) {
+    // Explicitly count references, not patient contents. Foreign-key names come
+    // from the trusted PostgreSQL catalog and are accepted only as identifiers.
+    const { rows: refs } = await client.query<{table_name: string; column_name: string}>(`
+      SELECT DISTINCT c.relname AS table_name, a.attname AS column_name
+        FROM pg_catalog.pg_constraint fk
+        JOIN pg_catalog.pg_class c ON c.oid=fk.conrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=fk.conkey[1]
+       WHERE fk.contype='f' AND n.nspname='public'
+         AND fk.confrelid='public.users'::regclass
+         AND cardinality(fk.conkey)=1 AND cardinality(fk.confkey)=1
+         AND fk.confkey[1]=(SELECT attnum FROM pg_catalog.pg_attribute
+           WHERE attrelid='public.users'::regclass AND attname='id')
+       ORDER BY c.relname,a.attname`);
+    for (const ref of refs) {
+      if (!/^[a-z_][a-z0-9_]*$/.test(ref.table_name) || !/^[a-z_][a-z0-9_]*$/.test(ref.column_name))
+        throw new Error("Unexpected user reference identifier");
+      const {rows:[found]}=await client.query<{linked:boolean}>(
+        `SELECT EXISTS(SELECT 1 FROM public."${ref.table_name}" WHERE "${ref.column_name}"=$1) AS linked`, [entityId]);
+      if (found?.linked) linked++;
+    }
+    // Historical installations may have links without foreign keys.
+    linked += await countIfTableAndColumnExist(client, "hr_staff", "user_id", entityId);
+    linked += await countIfTableAndColumnExist(client, "hr_staff_account_links", "user_id", entityId);
+    // A previously unlinked account still owns immutable HR attribution.
+    const staffHistoryCols = await getTableColumns(client, "hr_staff_changes");
+    if (["field", "old_value", "new_value"].every((col) => staffHistoryCols.has(col))) {
+      const { rows: [pastLink] } = await client.query<{ linked: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM hr_staff_changes WHERE field='user_id' AND (old_value=$1 OR new_value=$1)) AS linked",
+        [String(entityId)],
+      );
+      if (pastLink?.linked) linked++;
+    }
+    // Doctor link/unlink audit events are about the subject, not necessarily
+    // performed by it. A record of the prior link must block archive as well.
+    const auditCols = await getTableColumns(client, "audit_log");
+    if (["entity", "entity_id", "action", "details"].every((col) => auditCols.has(col))) {
+      const { rows: [pastDoctorLink] } = await client.query<{ linked: boolean }>(`
+        SELECT EXISTS (SELECT 1 FROM audit_log WHERE entity='user' AND entity_id::text=$1
+          AND (action='owner_identity.clinician_link' OR
+            (action='user.update' AND details::jsonb ? 'الربط'))) AS linked`, [String(entityId)]);
+      if (pastDoctorLink?.linked) linked++;
+    }
+    // Old records may persist the login as text instead of a user foreign key
+    // (notably prescriptions.created_by with no doctor_party_id).
+    const {rows: textRefs} = await client.query<{table_name:string; column_name:string}>(`
+      SELECT c.table_name, c.column_name
+      FROM information_schema.columns c
+      JOIN information_schema.tables t USING (table_catalog, table_schema, table_name)
+      WHERE c.table_schema='public' AND t.table_type='BASE TABLE'
+        AND c.data_type IN ('text','character varying','character')
+        AND (c.column_name IN ('actor','actor_username','owner_username','actor_id','actor_name','actor_display_name','target_username','user_username')
+          OR (c.column_name='username' AND c.table_name<>'users')
+          OR c.column_name ~ '_by$' OR c.column_name ~ '_by_(name|label)$')
+      ORDER BY c.table_name,c.column_name`);
+    for (const ref of textRefs) {
+      if (!/^[a-z_][a-z0-9_]*$/.test(ref.table_name) || !/^[a-z_][a-z0-9_]*$/.test(ref.column_name))
+        throw new Error("Unexpected historical user reference identifier");
+      const {rows:[found]}=await client.query<{linked:boolean}>(
+        `SELECT EXISTS(SELECT 1 FROM public."${ref.table_name}" WHERE lower("${ref.column_name}") IN (lower($1),lower($2),lower($3))) AS linked`,
+        [user.username, `user:${entityId}`, user.display_name]);
+      if(found?.linked){actorHistory=1;break;}
+    }
+    if (linked > 0 || actorHistory > 0) blockers.push({code:"user_has_history",message:"للحساب روابط أو أحداث موثقة؛ يبقى معطلاً مع حفظ التاريخ بدلاً من نقله للسلة."});
+  }
+  const state={entityId,username:user.username,displayName:user.display_name,role:user.role,active:user.is_active,partyId:user.party_id,rowRevision:user.row_revision,linked,actorHistory,blockers:blockers.map(b=>b.code)};
+  const eligible=blockers.length===0;
+  return {
+    moduleKey:"settings", moduleLabelAr:ownerTrashModuleLabel("settings"), entityKind:"user",
+    entityLabelAr:OWNER_RECORD_POLICY_CATALOG.user.entityLabelAr, entityId,
+    entityLabel:`${user.display_name} (@${user.username})`,eligible,liveMutationEnabled:true,
+    readOnly:!eligible,retentionDays:OWNER_HR_TRASH_RETENTION_DAYS,autoPurge:false,
+    version:versionOf(state),recommendedAlternative:eligible?"trash":"archive_deactivate",
+    actionLabelAr:eligible?"نقل الحساب المعطّل إلى السلة (30 يومًا)":"تعطيل / تعليق الحساب عبر /settings/users",
+    willDisappearSummaryAr:eligible?"سيختفي الحساب من قائمة المستخدمين ويبقى دخوله معطّلاً؛ لا يوجد حذف تلقائي بعد انتهاء مهلة الاستعادة.":"لن يُنقل الحساب؛ يمكن إيقاف دخوله دون محو التاريخ.",
+    willRemainSummaryAr:"يبقى صف الحساب ومعرّفه واسم الدخول وسجل التدقيق محفوظًا؛ الاستعادة لا تفعّل الدخول.",
+    previewDigest:digestOf(state),status:user.is_active?"active":"inactive",blockers,
   };
 }
 
@@ -1345,52 +1460,7 @@ export async function previewOwnerTrashImpact(
   }
 
   if (entityKind === "user") {
-    const basic = await readBasicEntityLabel(client, "user", entityId);
-    if (!basic.found) {
-      throw new OwnerHrContractTrashError("user_not_found", 404, "حساب المستخدم المطلوب غير موجود.");
-    }
-    const isOwnerAccount = ownerUserId !== null && ownerUserId !== undefined && entityId === ownerUserId;
-    const blockers: OwnerTrashBlocker[] = isOwnerAccount
-      ? [
-          {
-            code: "owner_account_protected",
-            message: "حساب المالك المحمي مصون ولا يجوز حذفه أو تعطيله.",
-          },
-        ]
-      : [
-          {
-            code: "user_account_deactivate_instead",
-            message:
-              "حسابات الدخول لا تُحذف نهائيًا ولا تدخل السلة حفاظًا على سجل التدقيق ونسبة الإجراءات السريرية؛ يمكنك تعطيل أو تعليق الحساب بأمان من /settings/users.",
-          },
-        ];
-
-    return {
-      moduleKey: spec.moduleKey,
-      moduleLabelAr: ownerTrashModuleLabel(spec.moduleKey),
-      entityKind: "user",
-      entityLabelAr: spec.entityLabelAr,
-      entityId,
-      entityLabel: basic.label,
-      eligible: false,
-      liveMutationEnabled: false,
-      readOnly: true,
-      retentionDays: OWNER_HR_TRASH_RETENTION_DAYS,
-      autoPurge: false,
-      version: null,
-      recommendedAlternative: "archive_deactivate",
-      actionLabelAr: isOwnerAccount
-        ? "حساب المالك المحمي مصون"
-        : "تعطيل / تعليق الحساب عبر /settings/users",
-      willDisappearSummaryAr: isOwnerAccount
-        ? "لن يتأثر حساب المالك المحمي بأي إجراء حذف أو تعطيل."
-        : "لا يُحذف الحساب؛ عند تعطيله من /settings/users يتوقف تسجيل دخوله فورًا مع بقاء تاريخه كاملًا.",
-      willRemainSummaryAr:
-        "تبقى كافة سجلات التدقيق والتواقيع السريرية والفواتير المنسوبة للمستخدم محفوظة بالكامل.",
-      previewDigest: digestOf({ entityKind: "user", entityId, status: basic.status, isOwnerAccount }),
-      status: basic.status,
-      blockers,
-    };
+    return evaluateUserImpact(client, entityId, await readTrashLedger(client, false), ownerUserId ?? null, false);
   }
 
   const basic = await readBasicEntityLabel(client, entityKind, entityId);
@@ -1459,7 +1529,9 @@ export async function moveEntityToOwnerTrash(
 
   const ledgerItems = await readTrashLedger(client, true, session.username);
   let preview: OwnerTrashImpactPreview;
-  if (input.entityKind === "hr_staff") {
+  if (input.entityKind === "user") {
+    preview = await evaluateUserImpact(client, input.entityId, ledgerItems, session.userId, true);
+  } else if (input.entityKind === "hr_staff") {
     preview = await evaluateHrStaffImpact(client, input.entityId, ledgerItems, session.userId, true);
   } else if (input.entityKind === "patient") {
     preview = await evaluatePatientImpact(client, input.entityId, ledgerItems, true);
@@ -1488,6 +1560,19 @@ export async function moveEntityToOwnerTrash(
     );
   }
 
+  if (input.entityKind === "user") {
+    // The checked user row is already locked FOR UPDATE. Advance its MVCC
+    // version WITHOUT changing any logical field before the JSON tombstone.
+    // A REPEATABLE READ writer with a pre-archive snapshot must serialize-fail
+    // rather than reactivate/link the account by observing an older ledger.
+    const fenced = await client.query(
+      "UPDATE users SET is_active=is_active WHERE id=$1 AND NOT is_active RETURNING id",
+      [input.entityId],
+    );
+    if (fenced.rows.length !== 1) {
+      throw new OwnerHrContractTrashError("stale_preview", 409, "تغيّرت حالة الحساب؛ أعد المعاينة.");
+    }
+  }
   const item: StoredTrashItem = {
     trashId: randomUUID(),
     entityKind: input.entityKind,
@@ -1554,6 +1639,7 @@ export async function restoreEntityFromOwnerTrash(
     appointment: "appointments",
     visit: "visits",
     lab_order: "lab_orders",
+    user: "users",
   };
   const targetTable = tableByKind[item.entityKind];
   if (!(await tableExists(client, targetTable))) {
@@ -1568,6 +1654,15 @@ export async function restoreEntityFromOwnerTrash(
     throw new OwnerHrContractTrashError("record_not_found", 404, "السجل الأصلي غير موجود للاستعادة.");
   }
 
+  if (item.entityKind === "user") {
+    if (item.entityId === session.userId) {
+      throw new OwnerHrContractTrashError("owner_account_protected",409,"حساب المالك محمي.");
+    }
+    const {rows:[user]}=await client.query<{is_active:boolean;role:string}>(
+      "SELECT is_active,role FROM users WHERE id=$1", [item.entityId]);
+    if (!user || user.is_active || user.role==="admin")
+      throw new OwnerHrContractTrashError("user_restore_conflict",409,"تغيّرت حالة الحساب؛ افحصها قبل الاستعادة.");
+  }
   if (item.entityKind === "appointment") {
     const cols = await getTableColumns(client, "appointments");
     const doctorCol = cols.has("doctor_id") ? "doctor_id" : "NULL::int AS doctor_id";

@@ -1291,6 +1291,10 @@ async function main() {
 
         await deskPage.goto(`${baseUrl}/patients/${seeded.patientId}?tab=account`);
         await deskPage.getByRole("heading", { name: "حساب المريض" }).waitFor();
+        const detailedPayments = deskPage.getByRole("region", { name: "الدفعات", exact: true });
+        await detailedPayments.waitFor();
+        const beforePaymentCount = await detailedPayments.getByRole("listitem").count();
+        await deskPage.evaluate(() => { document.documentElement.dataset.qaCollectionRead = "before"; });
         await deskPage.getByLabel("تقييد الدفعة").selectOption("account");
         await deskPage.getByRole("button", { name: "تحصيل دفعة", exact: true }).click();
         await deskPage.getByLabel("المبلغ", { exact: true }).fill("13");
@@ -1303,6 +1307,19 @@ async function main() {
         const receipt = await posted.json();
         assert(Number.isInteger(receipt.id) && typeof receipt.receiptNumber === "string" && receipt.receiptNumber.length > 0,
           "Successful ordinary collection returns the newly issued receipt");
+        // The account tab's own modal writes outside PatientLedger. Both read
+        // projections must update from the confirmed payment without navigation.
+        await detailedPayments.getByRole("heading", { name: `الدفعات (${beforePaymentCount + 1})`, exact: true }).waitFor();
+        const newPaymentRow = detailedPayments.getByRole("listitem").filter({ hasText: receipt.receiptNumber });
+        await newPaymentRow.waitFor();
+        assert(await newPaymentRow.count() === 1 && await newPaymentRow.getByRole("link", { name: "السند", exact: true })
+          .getAttribute("href") === `/print/receipt/${receipt.id}`,
+          "Detailed PatientLedger immediately shows the single newly issued receipt without reload");
+        await deskPage.getByText(/^الدفعات والسندات \(\d+\)$/).click();
+        await deskPage.locator(`a[href="/print/receipt/${receipt.id}?patientId=${seeded.patientId}"]`).and(
+          deskPage.getByRole("link", { name: "طباعة السند", exact: true })).waitFor();
+        assert(await deskPage.evaluate(() => document.documentElement.dataset.qaCollectionRead) === "before",
+          "Account projections update without a full-page reload");
         await deskPage.reload();
         await deskPage.getByRole("heading", { name: "حساب المريض" }).waitFor();
         await deskPage.getByText(/^الدفعات والسندات \(\d+\)$/).click();

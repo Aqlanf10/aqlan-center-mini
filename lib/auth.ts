@@ -54,6 +54,8 @@ export interface SessionPayload {
   credentialVersion?: string;
   financeAccess?: FinanceAccess;
   permissionVersion?: string;
+  /** Distinguishes independently issued sessions, including simultaneous logins. */
+  sessionId?: string;
 }
 
 function secret(): string {
@@ -81,6 +83,20 @@ export function sessionPermissionVersion(role: string, raw: unknown): string {
     .digest("base64url");
 }
 
+export function newStaffSessionId(): string {
+  return randomBytes(16).toString("hex");
+}
+
+/** Stable across live permission/party enrichment; legacy signed tokens also revoke. */
+export function sessionRevocationKey(payload: SessionPayload): string {
+  return createHmac("sha256", secret())
+    .update("staff-session-logout:v1:" + JSON.stringify([
+      payload.userId, payload.username, payload.role, payload.expiresAt,
+      payload.credentialVersion ?? null, payload.permissionVersion ?? null,
+      payload.sessionId ?? null,
+    ])).digest("hex");
+}
+
 /** جلسة موقّعة: البيانات ظاهرة، والتوقيع هو ما يمنع تزويرها. */
 export function createSessionToken(payload: SessionPayload): string {
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -89,8 +105,8 @@ export function createSessionToken(payload: SessionPayload): string {
 
 export function readSessionToken(token: string | undefined): SessionPayload | null {
   if (!token) return null;
-  const [body, signature] = token.split(".");
-  if (!body || !signature) return null;
+  const [body, signature, extra] = token.split(".");
+  if (!body || !signature || extra !== undefined) return null;
 
   const expected = sign(body);
   const given = Buffer.from(signature);
@@ -100,7 +116,7 @@ export function readSessionToken(token: string | undefined): SessionPayload | nu
   try {
     const payload = JSON.parse(Buffer.from(body, "base64url").toString()) as SessionPayload;
     // التوقيع يمنع التزوير، والانتهاء يمنع بقاء جلسة مسروقة صالحة إلى الأبد.
-    if (typeof payload.expiresAt !== "number" || payload.expiresAt < Date.now()) return null;
+    if (typeof payload.expiresAt !== "number" || (!Number.isFinite(payload.expiresAt) || payload.expiresAt <= Date.now())) return null;
     if (typeof payload.userId !== "number") return null;
     return payload;
   } catch {

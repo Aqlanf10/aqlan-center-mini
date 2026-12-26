@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { Logo } from "@/components/Icon";
 import { LoginPhoto } from "@/components/LoginPhoto";
+import { SETTING_DEFAULTS } from "@/lib/settings";
 
 export type PortalLang = "ar" | "en";
 
@@ -110,18 +111,20 @@ interface PortalPublicBootstrapView {
 
 const DEFAULT_BOOTSTRAP: PortalPublicBootstrapView = {
   clinic: {
-    name: "مركز الدكتور عقلان الكامل لتقويم وزراعة وتجميل الأسنان",
+    name: SETTING_DEFAULTS["clinic.name"],
     englishName: "Dr. Aqlan Dental Center",
-    leadDoctor: "د. عقلان الكامل",
-    leadDoctorTitle: "استشاري تقويم وزراعة وتجميل الأسنان",
+    leadDoctor: SETTING_DEFAULTS["clinic.lead_doctor"],
+    leadDoctorTitle: SETTING_DEFAULTS["clinic.lead_doctor_title"],
     phone: "",
-    address: "صنعاء",
-    hours: "السبت – الخميس · 9 صباحًا – 9 مساءً",
+    address: SETTING_DEFAULTS["clinic.address"],
+    // Until bootstrap succeeds, do not invent the current opening hours.
+    hours: "",
     loginPhotoVisible: false,
   },
   operatingMode: "disabled",
-  showBookingLink: true,
-  showAnnouncements: true,
+  // Owner-controlled links and notices are not assumed enabled before the read.
+  showBookingLink: false,
+  showAnnouncements: false,
   announcements: [],
 };
 

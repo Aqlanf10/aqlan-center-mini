@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getPool, recordAudit } from "@/lib/db";
-import { putFile, removeFileByKey } from "@/lib/files";
+import { putFile } from "@/lib/files";
 import { verifyAndDecodeUploadedMedia } from "@/lib/image-decode";
 import { imageSize } from "@/lib/imageSize";
 import { bodyErrorResponse, readBoundedFormData, readJsonBody } from "@/lib/http-body";
@@ -264,13 +264,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const txLock = await getAdjustmentLock(adjustmentId, tx);
     if (txLock?.locked) {
       await client.query("ROLLBACK");
-      if (!stored.deduplicated) {
-        const refCheck = await pool.query<{ c: string | number }>(
-          `SELECT COUNT(*)::int AS c FROM patient_documents WHERE storage_key = $1`,
-          [stored.key],
-        );
-        if (Number(refCheck.rows[0]?.c ?? 0) === 0) await removeFileByKey(stored.key);
-      }
+      // Never unlink content-addressed bytes on this rollback: another upload
+      // can deduplicate before its DB reference commits, including from expenses
+      // or branding. Retain potential orphans for a coordinated storage GC.
       return NextResponse.json(
         { message: "تم اعتماد وقفل هذه الشدّة للتو؛ لا يمكن تعديل صورها." },
         { status: 409, headers: NO_STORE_HEADERS },
@@ -396,17 +392,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
   } catch {
     await client.query("ROLLBACK").catch(() => {});
-    if (!stored.deduplicated) {
-      try {
-        const refCheck = await pool.query<{ c: string | number }>(
-          `SELECT COUNT(*)::int AS c FROM patient_documents WHERE storage_key = $1`,
-          [stored.key],
-        );
-        if (Number(refCheck.rows[0]?.c ?? 0) === 0) await removeFileByKey(stored.key);
-      } catch {
-        // Ignore cleanup probe failure
-      }
-    }
+    // Intentionally retain physical bytes; a zero committed reference count
+    // cannot prove that concurrent same-key uploads have finished. See above.
     return NextResponse.json(
       { message: "فشل حفظ الصورة داخل قاعدة البيانات؛ لم يتم اعتماد الرفع." },
       { status: 500, headers: NO_STORE_HEADERS },

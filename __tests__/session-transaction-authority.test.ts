@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ user: vi.fn(), cookies: vi.fn(), headers: vi.fn() }));
 vi.mock("next/headers", () => ({ cookies: mocks.cookies, headers: mocks.headers }));
 vi.mock("../lib/db", () => ({ findUserByUsername: mocks.user }));
-import { sessionCredentialVersion, sessionPermissionVersion, type SessionPayload } from "../lib/auth";
+import { sessionCredentialVersion, sessionPermissionVersion, sessionRevocationKey, type SessionPayload } from "../lib/auth";
 import type { DbClient } from "../lib/db";
 import { revalidateSessionInTransaction } from "../lib/session";
 
@@ -15,8 +15,9 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("invoice transaction session revalidation", () => {
   it("uses the admitted payload and held transaction client without rereading request credentials", async () => {
-    expect(await revalidateSessionInTransaction(admitted(), client)).toMatchObject({ userId: 7, role: "admin", partyId: 42 });
-    expect(mocks.user).toHaveBeenCalledExactlyOnceWith("admitted-owner", client);
+    const payload = admitted();
+    expect(await revalidateSessionInTransaction(payload, client)).toMatchObject({ userId: 7, role: "admin", partyId: 42 });
+    expect(mocks.user).toHaveBeenCalledExactlyOnceWith("admitted-owner", client, sessionRevocationKey(payload));
     expect(mocks.cookies).not.toHaveBeenCalled(); expect(mocks.headers).not.toHaveBeenCalled();
   });
   it.each([
