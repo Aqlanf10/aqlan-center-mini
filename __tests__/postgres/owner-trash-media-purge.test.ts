@@ -2,23 +2,29 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openBackupTimestampFixture } from "./_backup-timestamp-fixture";
 import { hashPassword, sessionCredentialVersion, type SessionPayload } from "../../lib/auth";
 import { putFile, statFileByKey } from "../../lib/files";
+import { fullBackupBlocks } from "../../lib/fullBackup";
 import { fullBackupDownloadDecision, makeFullBackupGrant } from "../../lib/full-backup-grant";
 import { loadMigrationFiles, migrate } from "../../lib/migrations";
 import {
   DEFAULT_MEDIA_PURGE_STORAGE,
-  executeOwnerTrashedMediaPurge,
+  finalizePendingMediaPurge,
   inspectDocumentPurgeEligibility,
   loadOwnerTrashedMediaView,
   OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
   OwnerMediaPurgeError,
+  prepareOwnerTrashedMediaPurge,
+  reconcilePendingMediaPurges,
   restoreTrashedDocumentForOwner,
   softTrashDocumentForOwner,
   type MediaPurgeStorageAdapter,
 } from "../../lib/owner-trash-media-purge";
+import { parseTarBytes } from "../../lib/restore/archive";
+import { validateBackupArchive } from "../../lib/restore/validate";
 import { withTransaction } from "../../lib/transactions";
 
 let fixture: Awaited<ReturnType<typeof openBackupTimestampFixture>>;
@@ -32,6 +38,21 @@ let orthoCaseId = 0;
 let clinicalCaseId = 0;
 let adjustmentId = 0;
 let lockedVisitId = 0;
+
+async function runFullTwoStagePurge(
+  input: Parameters<typeof prepareOwnerTrashedMediaPurge>[2],
+  storage: MediaPurgeStorageAdapter = DEFAULT_MEDIA_PURGE_STORAGE,
+) {
+  const prepared = await withTransaction(fixture.source, (c) =>
+    prepareOwnerTrashedMediaPurge(c, ownerSession, input, new Date(), storage),
+  );
+  if (prepared.kind === "already_completed") {
+    return prepared.result;
+  }
+  return withTransaction(fixture.source, (c) =>
+    finalizePendingMediaPurge(c, ownerSession, prepared.receipt.purgeId, new Date(), storage),
+  );
+}
 
 async function insertSyntheticDoc(opts: {
   title: string;
@@ -110,7 +131,6 @@ beforeAll(async () => {
     credentialVersion: sessionCredentialVersion(ownerHash),
   };
 
-  // Synthetic patient, locked visit, ortho case, clinical case & locked adjustment
   const { rows: [p] } = await fixture.source.query<{ id: number }>(
     `INSERT INTO patients(patient_number, full_name, phone)
      VALUES ('SYN-PG18-M1', 'SYN مريض اختبار الحذف النهائي', '770000111')
@@ -174,7 +194,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       removed: false,
     });
 
-    // Active (non-trashed) doc MUST be blocked from permanent purge
     const activePreview = await withTransaction(fixture.source, (c) =>
       inspectDocumentPurgeEligibility(c, id),
     );
@@ -182,7 +201,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     expect(activePreview.blockers.map((b) => b.code)).toContain("document_not_in_trash");
     expect(activePreview.expectedReclaimableBytes).toBe(0);
 
-    // Move to 30-day trash
     await withTransaction(fixture.source, (c) =>
       softTrashDocumentForOwner(c, ownerSession, {
         documentId: id,
@@ -191,7 +209,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     );
     expect((await statFileByKey(stored.key)).exists).toBe(true);
 
-    // Restore within 30 days
     await withTransaction(fixture.source, (c) =>
       restoreTrashedDocumentForOwner(c, ownerSession, {
         documentId: id,
@@ -205,7 +222,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     expect(restoredRow.removed_at).toBeNull();
     expect((await statFileByKey(stored.key)).exists).toBe(true);
 
-    // Verify expired (>30 days) document refuses restore yet is NEVER auto-purged
     const expiredDoc = await insertSyntheticDoc({
       title: "SYN صورة منتهية المهلة بلا حذف تلقائي",
       payload: "SYN-EXPIRED-NO-AUTOPURGE-BYTES-002",
@@ -223,7 +239,7 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     expect((await statFileByKey(expiredDoc.stored.key)).exists).toBe(true);
   });
 
-  it("permanently purges an unlinked trashed file, frees exact disk bytes, writes immutable audit_log, handles duplicate/concurrent requests idempotently, and blocks post-purge restore", async () => {
+  it("permanently purges an unlinked trashed file, frees exact disk bytes, writes immutable audit_log only after ENOENT verification, handles concurrent duplicates idempotently, and blocks post-purge restore", async () => {
     const payload = "SYN-UNLINKED-PURGEABLE-IMAGE-".repeat(256);
     const { id, stored } = await insertSyntheticDoc({
       title: "SYN صورة مكررة غير مرتبطة",
@@ -239,85 +255,74 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     expect(preview.actualDiskBytes).toBe(stored.sizeBytes);
     expect(preview.sharedReferences.totalOtherReferences).toBe(0);
 
-    // Execute two concurrent purge requests with the SAME idempotencyKey!
     const idemKey = `syn-pg18-idem-${id}`;
-    const runOne = async () => {
-      let staged = null as Awaited<ReturnType<typeof executeOwnerTrashedMediaPurge>>["stagedRemoval"];
-      try {
-        const res = await withTransaction(fixture.source, async (c) => {
-          const out = await executeOwnerTrashedMediaPurge(c, ownerSession, {
-            documentId: id,
-            purgeToken: preview.purgeToken,
-            reason: "SYN تحرير مساحة من ملف اختباري غير مرتبط",
-            confirmPermanentDelete: true,
-            confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
-            idempotencyKey: idemKey,
-          });
-          staged = out.stagedRemoval;
-          return out.result;
-        });
-        if (staged) await DEFAULT_MEDIA_PURGE_STORAGE.commitStagedRemoval(staged);
-        return res;
-      } catch (err) {
-        if (staged) await DEFAULT_MEDIA_PURGE_STORAGE.rollbackStagedRemoval(staged);
-        throw err;
-      }
-    };
+    const [r1, r2] = await Promise.all([
+      runFullTwoStagePurge({
+        documentId: id,
+        purgeToken: preview.purgeToken,
+        reason: "SYN تحرير مساحة من ملف اختباري غير مرتبط",
+        confirmPermanentDelete: true,
+        confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        idempotencyKey: idemKey,
+      }),
+      runFullTwoStagePurge({
+        documentId: id,
+        purgeToken: preview.purgeToken,
+        reason: "SYN تحرير مساحة من ملف اختباري غير مرتبط",
+        confirmPermanentDelete: true,
+        confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        idempotencyKey: idemKey,
+      }),
+    ]);
 
-    const [r1, r2] = await Promise.all([runOne(), runOne()]);
     const freshRuns = [r1, r2].filter((r) => !r.idempotentReplay);
     const replayRuns = [r1, r2].filter((r) => r.idempotentReplay);
     expect(freshRuns).toHaveLength(1);
     expect(replayRuns).toHaveLength(1);
+    expect(freshRuns[0].status).toBe("completed");
     expect(freshRuns[0].bytesFreed).toBe(stored.sizeBytes);
     expect(replayRuns[0].bytesFreed).toBe(0);
     expect(replayRuns[0].alreadyPurged).toBe(true);
     expect(replayRuns[0].originalBytesFreed).toBe(stored.sizeBytes);
 
-    // Physical file removed from disk AND DB row removed (keeping fullBackup consistent!)
     expect((await statFileByKey(stored.key)).exists).toBe(false);
     expect(
       (await fixture.source.query("SELECT id FROM patient_documents WHERE id = $1", [id])).rows,
     ).toHaveLength(0);
 
-    // Exactly ONE immutable audit_log entry exists for this document purge
     const { rows: auditRows } = await fixture.source.query<{
       id: number;
       action: string;
-      entity: string;
-      entity_id: string;
       actor: string;
+      details: Record<string, unknown>;
     }>(
-      `SELECT id, action, entity, entity_id, actor
+      `SELECT id, action, actor, details
          FROM audit_log
         WHERE action = 'document.permanent_purge' AND entity_id = $1`,
       [String(id)],
     );
     expect(auditRows).toHaveLength(1);
     expect(auditRows[0].actor).toBe(ownerSession.username);
+    expect(auditRows[0].details.verifiedRemovedFromDisk).toBe(true);
+    expect(auditRows[0].details.bytesFreed).toBe(stored.sizeBytes);
 
-    // Verify audit_log row is strictly immutable (DELETE & UPDATE blocked by DB trigger!)
     await expect(
       fixture.source.query("DELETE FROM audit_log WHERE id = $1", [auditRows[0].id]),
     ).rejects.toThrow();
 
-    // Verify a 3rd retry even with a DIFFERENT idempotencyKey is still safely idempotent (no 500, no duplicate audit)
-    const r3 = await withTransaction(fixture.source, async (c) =>
-      (
-        await executeOwnerTrashedMediaPurge(c, ownerSession, {
-          documentId: id,
-          purgeToken: preview.purgeToken,
-          reason: "SYN إعادة طلب ثانية",
-          confirmPermanentDelete: true,
-          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
-          idempotencyKey: `syn-pg18-idem-other-${id}`,
-        })
-      ).result,
-    );
+    // 3rd retry even with different idempotencyKey stays idempotent
+    const r3 = await runFullTwoStagePurge({
+      documentId: id,
+      purgeToken: preview.purgeToken,
+      reason: "SYN إعادة طلب ثانية",
+      confirmPermanentDelete: true,
+      confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+      idempotencyKey: `syn-pg18-idem-other-${id}`,
+    });
     expect(r3.idempotentReplay).toBe(true);
     expect(r3.bytesFreed).toBe(0);
 
-    // Reusing the SAME idempotencyKey for a DIFFERENT document MUST fail 409 idempotency_key_conflict
+    // Reusing same idempotencyKey for a different document fails 409
     const otherDoc = await insertSyntheticDoc({
       title: "SYN مستند آخر لتعارض مفتاح الإعادة",
       payload: "SYN-OTHER-IDEM-CONFLICT-001",
@@ -327,19 +332,17 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       inspectDocumentPurgeEligibility(c, otherDoc.id),
     );
     await expect(
-      withTransaction(fixture.source, (c) =>
-        executeOwnerTrashedMediaPurge(c, ownerSession, {
-          documentId: otherDoc.id,
-          purgeToken: otherPrev.purgeToken,
-          reason: "SYN اختبار تعارض مفتاح الإعادة",
-          confirmPermanentDelete: true,
-          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
-          idempotencyKey: idemKey,
-        }),
-      ),
+      runFullTwoStagePurge({
+        documentId: otherDoc.id,
+        purgeToken: otherPrev.purgeToken,
+        reason: "SYN اختبار تعارض مفتاح الإعادة",
+        confirmPermanentDelete: true,
+        confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        idempotencyKey: idemKey,
+      }),
     ).rejects.toMatchObject({ code: "idempotency_key_conflict", status: 409 });
 
-    // Restore of permanently purged document MUST fail 409 already_permanently_purged
+    // Restore after permanent purge fails 409
     await expect(
       withTransaction(fixture.source, (c) =>
         restoreTrashedDocumentForOwner(c, ownerSession, {
@@ -349,14 +352,260 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       ),
     ).rejects.toMatchObject({ code: "already_permanently_purged", status: 409 });
 
-    // Bin view reports purged receipt and freed bytes accurately
     const binView = await withTransaction(fixture.source, (c) => loadOwnerTrashedMediaView(c));
-    expect(binView.purgedHistory.some((h) => h.documentId === id && h.bytesFreed === stored.sizeBytes)).toBe(true);
+    expect(
+      binView.purgedHistory.some(
+        (h) => h.documentId === id && h.status === "completed" && h.bytesFreed === stored.sizeBytes,
+      ),
+    ).toBe(true);
     expect(binView.totals.totalBytesFreed).toBeGreaterThanOrEqual(stored.sizeBytes);
   });
 
+  it("NEVER claims bytesFreed if post-COMMIT physical unlink fails or server crashes mid-purge, and resumes cleanly via reconciliation", async () => {
+    const payload = "SYN-POST-COMMIT-CRASH-RECOVERY-".repeat(128);
+    const { id, stored } = await insertSyntheticDoc({
+      title: "SYN اختبار انقطاع بعد COMMIT واستئناف الإزالة",
+      payload,
+      removed: true,
+    });
+    const prev = await withTransaction(fixture.source, (c) =>
+      inspectDocumentPurgeEligibility(c, id),
+    );
+    expect(prev.eligible).toBe(true);
+
+    const viewBefore = await withTransaction(fixture.source, (c) => loadOwnerTrashedMediaView(c));
+    const freedBefore = viewBefore.totals.totalBytesFreed;
+
+    // 1. Phase 1 commits cleanly, then Phase 2 fails with EIO (simulating post-COMMIT unlink failure / crash)
+    const failPostCommitUnlink: MediaPurgeStorageAdapter = {
+      ...DEFAULT_MEDIA_PURGE_STORAGE,
+      unlinkFileByKeyStrict: async () => {
+        throw new Error("EIO: simulated post-commit disk unlink failure");
+      },
+    };
+    const pendingRes = await runFullTwoStagePurge(
+      {
+        documentId: id,
+        purgeToken: prev.purgeToken,
+        reason: "SYN اختبار فشل الإزالة بعد COMMIT",
+        confirmPermanentDelete: true,
+        confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+      },
+      failPostCommitUnlink,
+    );
+
+    // CRITICAL INVARIANT: status MUST remain pending_unlink, bytesFreed MUST be 0, file still on disk!
+    expect(pendingRes.status).toBe("pending_unlink");
+    expect(pendingRes.bytesFreed).toBe(0);
+    expect(pendingRes.receipt.bytesFreed).toBe(0);
+    expect(pendingRes.receipt.unlinkAttempts).toBe(1);
+    expect((await statFileByKey(stored.key)).exists).toBe(true);
+
+    // Totals MUST NOT count pending bytes as freed, and NO final document.permanent_purge audit row exists yet!
+    const viewPending = await withTransaction(fixture.source, (c) => loadOwnerTrashedMediaView(c));
+    expect(viewPending.totals.totalBytesFreed).toBe(freedBefore);
+    expect(viewPending.totals.pendingUnlinkCount).toBe(1);
+    expect(viewPending.pendingUnlinkItems.map((i) => i.documentId)).toContain(id);
+    const { rows: prematureAudits } = await fixture.source.query(
+      "SELECT id FROM audit_log WHERE action = 'document.permanent_purge' AND entity_id = $1",
+      [String(id)],
+    );
+    expect(prematureAudits).toHaveLength(0);
+
+    // 2. Storage recovers -> reconcilePendingMediaPurges resumes & completes physical deletion!
+    const reconciled = await withTransaction(fixture.source, (c) =>
+      reconcilePendingMediaPurges(c, ownerSession),
+    );
+    expect(reconciled.completed).toBe(1);
+    expect(reconciled.bytesFreedNow).toBe(stored.sizeBytes);
+    expect((await statFileByKey(stored.key)).exists).toBe(false);
+
+    // NOW totalBytesFreed includes exact freed bytes AND exactly ONE final document.permanent_purge audit exists!
+    const viewAfter = await withTransaction(fixture.source, (c) => loadOwnerTrashedMediaView(c));
+    expect(viewAfter.totals.pendingUnlinkCount).toBe(0);
+    expect(viewAfter.totals.totalBytesFreed).toBe(freedBefore + stored.sizeBytes);
+    const { rows: finalAudits } = await fixture.source.query(
+      "SELECT id, details FROM audit_log WHERE action = 'document.permanent_purge' AND entity_id = $1",
+      [String(id)],
+    );
+    expect(finalAudits).toHaveLength(1);
+    expect(finalAudits[0].details.bytesFreed).toBe(stored.sizeBytes);
+
+    // 3. Also test re-upload of identical content while a receipt is pending_unlink -> physical file MUST be retained!
+    const reuploadPayload = "SYN-REUPLOAD-WHILE-PENDING-001";
+    const docReup = await insertSyntheticDoc({
+      title: "SYN ملف سيُعاد رفعه أثناء التعليق",
+      payload: reuploadPayload,
+      removed: true,
+    });
+    const prevReup = await withTransaction(fixture.source, (c) =>
+      inspectDocumentPurgeEligibility(c, docReup.id),
+    );
+    const preparedReup = await withTransaction(fixture.source, (c) =>
+      prepareOwnerTrashedMediaPurge(c, ownerSession, {
+        documentId: docReup.id,
+        purgeToken: prevReup.purgeToken,
+        reason: "SYN اختبار إعادة رفع نفس البصمة قبل إتمام الإزالة",
+        confirmPermanentDelete: true,
+        confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+      }),
+    );
+    expect(preparedReup.kind).toBe("pending_unlink");
+    // New document with identical content uploaded BEFORE Phase 2 runs!
+    const newDocSameBytes = await insertSyntheticDoc({
+      title: "SYN مرفق جديد بنفس المحتوى",
+      payload: reuploadPayload,
+      removed: false,
+    });
+    expect(newDocSameBytes.stored.key).toBe(docReup.stored.key);
+    const reconReup = await withTransaction(fixture.source, (c) =>
+      reconcilePendingMediaPurges(c, ownerSession),
+    );
+    expect(reconReup.retainedShared).toBe(1);
+    expect(reconReup.bytesFreedNow).toBe(0);
+    // Physical file MUST remain intact on disk for newDocSameBytes!
+    expect((await statFileByKey(docReup.stored.key)).exists).toBe(true);
+  });
+
+  it("blocks permanent purge and defers pending unlinks during an in-progress fullBackupBlocks(), keeping the backup archive 100% valid, then succeeds after backup finishes", async () => {
+    const doc = await insertSyntheticDoc({
+      title: "SYN ملف لاختبار التزامن مع نسخة احتياطية جارية",
+      payload: "SYN-CONCURRENT-BACKUP-MEDIA-BYTES-".repeat(64),
+      removed: true,
+    });
+    const prevBeforeBackup = await withTransaction(fixture.source, (c) =>
+      inspectDocumentPurgeEligibility(c, doc.id),
+    );
+    expect(prevBeforeBackup.eligible).toBe(true);
+
+    // Also create a second doc that is ALREADY in pending_unlink BEFORE backup starts
+    const pendingDoc = await insertSyntheticDoc({
+      title: "SYN ملف معلّق قبل بدء النسخة الاحتياطية",
+      payload: "SYN-PENDING-BEFORE-BACKUP-001",
+      removed: true,
+    });
+    const pendingPrev = await withTransaction(fixture.source, (c) =>
+      inspectDocumentPurgeEligibility(c, pendingDoc.id),
+    );
+    const preparedPending = await withTransaction(fixture.source, (c) =>
+      prepareOwnerTrashedMediaPurge(c, ownerSession, {
+        documentId: pendingDoc.id,
+        purgeToken: pendingPrev.purgeToken,
+        reason: "SYN تحضير تعليق قبل النسخ",
+        confirmPermanentDelete: true,
+        confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+      }),
+    );
+    expect(preparedPending.kind).toBe("pending_unlink");
+
+    // Start a REAL fullBackupBlocks() generator on a dedicated PG client and pause it MID-FLIGHT!
+    const backupClient = new Client({
+      connectionString: fixture.source.options.connectionString,
+      ssl: false,
+      statement_timeout: 15000,
+    });
+    await backupClient.connect();
+    const blocks: Uint8Array[] = [];
+    const gen = fullBackupBlocks({ source: backupClient });
+    try {
+      const firstBlock = await gen.next();
+      expect(firstBlock.done).toBe(false);
+      if (firstBlock.value) blocks.push(firstBlock.value);
+
+      // WHILE fullBackupBlocks IS IN PROGRESS:
+      // 1. Preview MUST report backup_in_progress & expectedReclaimableBytes === 0!
+      const prevDuring = await withTransaction(fixture.source, (c) =>
+        inspectDocumentPurgeEligibility(c, doc.id),
+      );
+      expect(prevDuring.eligible).toBe(false);
+      expect(prevDuring.expectedReclaimableBytes).toBe(0);
+      expect(prevDuring.blockers.map((b) => b.code)).toContain("backup_in_progress");
+
+      // 2. Direct purge using the earlier valid purgeToken MUST be blocked (409 backup_in_progress)!
+      await expect(
+        withTransaction(fixture.source, (c) =>
+          prepareOwnerTrashedMediaPurge(c, ownerSession, {
+            documentId: doc.id,
+            purgeToken: prevBeforeBackup.purgeToken,
+            reason: "SYN محاولة حذف أثناء نسخة احتياطية جارية",
+            confirmPermanentDelete: true,
+            confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "backup_in_progress", status: 409 });
+
+      // 3. Reconciling an already-pending unlink MUST DEFER until backup finishes!
+      const reconDuring = await withTransaction(fixture.source, (c) =>
+        reconcilePendingMediaPurges(c, ownerSession),
+      );
+      expect(reconDuring.deferredForBackup).toBeGreaterThanOrEqual(1);
+      expect(reconDuring.completed).toBe(0);
+      expect((await statFileByKey(doc.stored.key)).exists).toBe(true);
+      expect((await statFileByKey(pendingDoc.stored.key)).exists).toBe(true);
+
+      // Resume backup generator to completion and validate the FULL tar archive!
+      for await (const chunk of gen) {
+        blocks.push(chunk);
+      }
+    } finally {
+      await gen.return(undefined).catch(() => {});
+      await backupClient.end().catch(() => {});
+    }
+
+    const parsedTar = parseTarBytes(Buffer.concat(blocks.map((b) => Buffer.from(b))));
+    const validation = validateBackupArchive(parsedTar);
+    expect(validation.ok).toBe(true);
+    if (validation.ok) {
+      expect(validation.documents.some((d) => d.relativePath === doc.stored.key)).toBe(true);
+    }
+
+    // AFTER backup finishes & releases lease: both pending reconciliation AND new purge succeed cleanly!
+    const reconAfter = await withTransaction(fixture.source, (c) =>
+      reconcilePendingMediaPurges(c, ownerSession),
+    );
+    expect(reconAfter.completed).toBeGreaterThanOrEqual(1);
+    expect((await statFileByKey(pendingDoc.stored.key)).exists).toBe(false);
+
+    const prevAfter = await withTransaction(fixture.source, (c) =>
+      inspectDocumentPurgeEligibility(c, doc.id),
+    );
+    expect(prevAfter.eligible).toBe(true);
+    const purgedAfter = await runFullTwoStagePurge({
+      documentId: doc.id,
+      purgeToken: prevAfter.purgeToken,
+      reason: "SYN حذف بعد اكتمال النسخة الاحتياطية",
+      confirmPermanentDelete: true,
+      confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+    });
+    expect(purgedAfter.status).toBe("completed");
+    expect(purgedAfter.bytesFreed).toBe(doc.stored.sizeBytes);
+    expect((await statFileByKey(doc.stored.key)).exists).toBe(false);
+
+    // Subsequent fullBackupBlocks after purge MUST also validate 100% cleanly without the purged file!
+    const backupClient2 = new Client({
+      connectionString: fixture.source.options.connectionString,
+      ssl: false,
+      statement_timeout: 15000,
+    });
+    await backupClient2.connect();
+    const blocks2: Uint8Array[] = [];
+    try {
+      for await (const chunk of fullBackupBlocks({ source: backupClient2 })) {
+        blocks2.push(chunk);
+      }
+    } finally {
+      await backupClient2.end().catch(() => {});
+    }
+    const validation2 = validateBackupArchive(
+      parseTarBytes(Buffer.concat(blocks2.map((b) => Buffer.from(b)))),
+    );
+    expect(validation2.ok).toBe(true);
+    if (validation2.ok) {
+      expect(validation2.documents.some((d) => d.relativePath === doc.stored.key)).toBe(false);
+    }
+  });
+
   it("blocks permanent purge for linked/protected files: report, consent, prescription, DICOM/3D, locked visit, Ceph, locked adjustment, ortho workspaces/revisions, assessment revisions, derived child, and avatar", async () => {
-    // 1. Report (retention protected)
     const reportDoc = await insertSyntheticDoc({
       title: "SYN تقرير طبي معتمد",
       kind: "report",
@@ -365,7 +614,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       ext: "pdf",
       removed: true,
     });
-    // 2. Consent (retention protected)
     const consentDoc = await insertSyntheticDoc({
       title: "SYN موافقة مريض",
       kind: "consent",
@@ -374,7 +622,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       ext: "pdf",
       removed: true,
     });
-    // 3. Prescription (retention protected)
     const rxDoc = await insertSyntheticDoc({
       title: "SYN وصفة طبية مرفوعة",
       kind: "other",
@@ -382,7 +629,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       payload: "SYN-RX-DOC-001",
       removed: true,
     });
-    // 4. DICOM & 3D STL
     const dicomDoc = await insertSyntheticDoc({
       title: "SYN أشعة CBCT DICOM",
       kind: "xray",
@@ -391,14 +637,12 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       ext: "dcm",
       removed: true,
     });
-    // 5. Locked/signed visit
     const lockedVisitDoc = await insertSyntheticDoc({
       title: "SYN صورة زيارة موقعة",
       payload: "SYN-LOCKED-VISIT-001",
       visitId: lockedVisitId,
       removed: true,
     });
-    // 6. Ceph analysis
     const cephDoc = await insertSyntheticDoc({
       title: "SYN أشعة سيفالو مرتبطة",
       kind: "xray",
@@ -410,7 +654,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
        VALUES ($1, $2, 'completed', 'syn-pg18-owner')`,
       [patientId, cephDoc.id],
     );
-    // 7. Locked ortho adjustment
     const lockedAdjDoc = await insertSyntheticDoc({
       title: "SYN صورة جلسة تقويم مقفلة",
       payload: "SYN-LOCKED-ADJ-001",
@@ -418,7 +661,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       adjustmentId,
       removed: true,
     });
-    // 8. Ortho clinical workspace (cbct/model_3d/presentation/miniFrontalDrafts)
     const wsDoc = await insertSyntheticDoc({
       title: "SYN صورة مساحة تقويم",
       payload: "SYN-ORTHO-WS-001",
@@ -430,7 +672,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
        VALUES ($1, $2, $3, $4::jsonb, 'syn-pg18-owner')`,
       [patientId, orthoCaseId, `case:${orthoCaseId}`, JSON.stringify({ imageDocumentId: wsDoc.id })],
     );
-    // 9. Ortho assessment revision (immutable JSONB reference)
     const assessmentDoc = await insertSyntheticDoc({
       title: "SYN مستند مراجعة تقييم تقويم",
       payload: "SYN-ORTHO-ASSESS-001",
@@ -460,7 +701,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
         JSON.stringify(assessContent),
       ],
     );
-    // 10. Parent document with derived child
     const parentDoc = await insertSyntheticDoc({
       title: "SYN أصل له نسخة مشتقة",
       payload: "SYN-PARENT-ORIG-001",
@@ -472,7 +712,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       parentDocumentId: parentDoc.id,
       removed: false,
     });
-    // 11. Active patient avatar
     const avatarDoc = await insertSyntheticDoc({
       title: "SYN صورة شخصية لمريض",
       payload: "SYN-AVATAR-001",
@@ -506,23 +745,20 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       expect(prev.blockers.map((b) => b.code)).toContain(c.expectedCode);
 
       await expect(
-        withTransaction(fixture.source, (client) =>
-          executeOwnerTrashedMediaPurge(client, ownerSession, {
-            documentId: c.id,
-            purgeToken: prev.purgeToken,
-            reason: `SYN محاولة حذف ملف محمي ${c.expectedCode}`,
-            confirmPermanentDelete: true,
-            confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
-          }),
-        ),
+        runFullTwoStagePurge({
+          documentId: c.id,
+          purgeToken: prev.purgeToken,
+          reason: `SYN محاولة حذف ملف محمي ${c.expectedCode}`,
+          confirmPermanentDelete: true,
+          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        }),
       ).rejects.toMatchObject({ status: 409 });
 
-      // Physical file MUST remain 100% untouched on disk!
       expect((await statFileByKey(c.key)).exists).toBe(true);
     }
   });
 
-  it("blocks permanent purge of shared content across patient_documents and expense_attachments, preserving the physical file", async () => {
+  it("blocks permanent purge of shared content across patient_documents, expense_attachments, and clinic.login_photo_asset", async () => {
     const sharedPayload = "SYN-SHARED-CONTENT-BLOB-DEDUPLICATED-001";
     const docA = await insertSyntheticDoc({
       title: "SYN ملف مشترك أ",
@@ -545,19 +781,16 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     expect(prevSharedDoc.blockers.map((b) => b.code)).toContain("shared_storage_content");
 
     await expect(
-      withTransaction(fixture.source, (c) =>
-        executeOwnerTrashedMediaPurge(c, ownerSession, {
-          documentId: docA.id,
-          purgeToken: prevSharedDoc.purgeToken,
-          reason: "SYN محاولة حذف محتوى مشترك بين مستندين",
-          confirmPermanentDelete: true,
-          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
-        }),
-      ),
+      runFullTwoStagePurge({
+        documentId: docA.id,
+        purgeToken: prevSharedDoc.purgeToken,
+        reason: "SYN محاولة حذف محتوى مشترك بين مستندين",
+        confirmPermanentDelete: true,
+        confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+      }),
     ).rejects.toMatchObject({ code: "shared_storage_content", status: 409 });
     expect((await statFileByKey(docA.stored.key)).exists).toBe(true);
 
-    // Cross-table sharing: 1 patient_document + 1 expense_attachments sharing exact storage_key/sha256
     const crossPayload = "SYN-CROSS-TABLE-EXPENSE-SHARED-002";
     const crossDoc = await insertSyntheticDoc({
       title: "SYN ملف مشترك مع مرفق مصروف",
@@ -588,7 +821,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     expect(prevCross.blockers.map((b) => b.code)).toContain("shared_storage_content");
     expect((await statFileByKey(crossDoc.stored.key)).exists).toBe(true);
 
-    // Cross-table sharing with clinic.login_photo_asset setting (matching sha256)
     const brandingPayload = "SYN-CROSS-TABLE-LOGIN-PHOTO-003";
     const brandingDoc = await insertSyntheticDoc({
       title: "SYN ملف مشترك مع صورة شاشة الدخول",
@@ -619,7 +851,7 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     expect((await statFileByKey(brandingDoc.stored.key)).exists).toBe(true);
   });
 
-  it("handles storage deletion failure cleanly (503) without leaving broken DB references or losing the file", async () => {
+  it("handles pre-commit storage writability failure cleanly (503) without modifying DB or losing the file", async () => {
     const doc = await insertSyntheticDoc({
       title: "SYN ملف لاختبار فشل وحدة التخزين",
       payload: "SYN-STORAGE-FAIL-RECOVERY-001",
@@ -630,52 +862,42 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     );
     expect(prev.eligible).toBe(true);
 
-    // 1. Simulated I/O failure adapter
     const failingStorage: MediaPurgeStorageAdapter = {
       ...DEFAULT_MEDIA_PURGE_STORAGE,
-      stageRemoveFileByKey: async () => {
+      probeStorageDeleteCapability: async () => {
         throw new Error("EIO: simulated storage write error");
       },
     };
     await expect(
-      withTransaction(fixture.source, (c) =>
-        executeOwnerTrashedMediaPurge(
-          c,
-          ownerSession,
-          {
-            documentId: doc.id,
-            purgeToken: prev.purgeToken,
-            reason: "SYN اختبار معالجة فشل التخزين",
-            confirmPermanentDelete: true,
-            confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
-          },
-          new Date(),
-          failingStorage,
-        ),
+      runFullTwoStagePurge(
+        {
+          documentId: doc.id,
+          purgeToken: prev.purgeToken,
+          reason: "SYN اختبار معالجة فشل التخزين",
+          confirmPermanentDelete: true,
+          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        },
+        failingStorage,
       ),
     ).rejects.toMatchObject({ code: "storage_delete_failed", status: 503 });
 
-    // DB row AND physical file MUST BOTH remain intact!
     expect(
       (await fixture.source.query("SELECT id FROM patient_documents WHERE id = $1", [doc.id])).rows,
     ).toHaveLength(1);
     expect((await statFileByKey(doc.stored.key)).exists).toBe(true);
 
-    // 2. Real OS read-only parent directory test (chmod 0o555)
     const fileFullPath = join(tempDocsDir, doc.stored.key);
     const parentDir = dirname(fileFullPath);
     chmodSync(parentDir, 0o555);
     try {
       await expect(
-        withTransaction(fixture.source, (c) =>
-          executeOwnerTrashedMediaPurge(c, ownerSession, {
-            documentId: doc.id,
-            purgeToken: prev.purgeToken,
-            reason: "SYN اختبار مجلد تخزين للقراءة فقط",
-            confirmPermanentDelete: true,
-            confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
-          }),
-        ),
+        runFullTwoStagePurge({
+          documentId: doc.id,
+          purgeToken: prev.purgeToken,
+          reason: "SYN اختبار مجلد تخزين للقراءة فقط",
+          confirmPermanentDelete: true,
+          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        }),
       ).rejects.toBeInstanceOf(OwnerMediaPurgeError);
     } finally {
       chmodSync(parentDir, 0o755);
@@ -719,8 +941,6 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
       "UPDATE users SET full_backup_download_grant = $1::jsonb WHERE id = $2",
       [JSON.stringify(grant), delegatedRow.id],
     );
-    // Sanity check: full_backup_download_grant is persisted independently of media purge,
-    // and fullBackupDownloadDecision is NEVER consulted by media purge!
     expect(typeof fullBackupDownloadDecision).toBe("function");
     const { rows: [stored] } = await fixture.source.query<{ full_backup_download_grant: unknown }>(
       "SELECT full_backup_download_grant FROM users WHERE id = $1",

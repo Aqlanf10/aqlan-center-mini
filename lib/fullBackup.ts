@@ -4,7 +4,11 @@ import { mkdtemp, open, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { backupSnapshotSqlLines, ensureSchema, getPool, type Queryable } from "./db";
-import { readFileByKey } from "./files";
+import {
+  acquireBackupStorageLease,
+  readFileByKey,
+  releaseBackupStorageLease,
+} from "./files";
 import { tarEnd, tarHeader, tarPadding } from "./tar";
 import { parseLoginPhotoAsset } from "./login-photo";
 
@@ -286,12 +290,14 @@ export async function* fullBackupBlocks(
     await rm(stage, { recursive: true, force: true }).catch(() => {});
     throw new Error("Unsafe backup temporary path");
   }
+  const backupLease = await acquireBackupStorageLease("full-backup");
   try {
     const snapshot = source
       ? await captureSnapshotFromSource(source, stage)
       : await captureSnapshotDefault(stage);
     yield* renderArchiveBlocks(snapshot, options);
   } finally {
+    await releaseBackupStorageLease(backupLease);
     await rm(stage, { recursive: true, force: true });
   }
 }

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isSafeKey, storageKey } from "./storage";
 
@@ -222,5 +222,198 @@ export async function commitStagedRemoval(staged: StagedFileRemoval): Promise<vo
     await rmdir(/*turbopackIgnore: true*/ level1).catch(() => {});
   }
 }
+
+const BACKUP_LEASE_DIR_NAME = ".backup-leases";
+const BACKUP_LEASE_TTL_MS = 30 * 60 * 1000;
+let activeInProcessBackupLeases = 0;
+
+export interface BackupStorageLease {
+  readonly leaseId: string;
+  readonly leasePath: string | null;
+}
+
+/**
+ * حجز عقد قراءة مشترك على وحدة التخزين طوال فترة أخذ النسخة الاحتياطية الكاملة
+ * (من قبل لقطة SQL وحتى نهاية نسخ آخر ملف في الأرشيف).
+ * يعمل عبر العمليات داخل نفس القرص الدائم (`.backup-leases`) + عدّاد داخل العملية،
+ * ولا يرسل أي استعلام SQL إضافي ولا يمسّ قاعدة البيانات القابلة للقراءة فقط.
+ */
+export async function acquireBackupStorageLease(
+  label = "full-backup",
+): Promise<BackupStorageLease> {
+  activeInProcessBackupLeases += 1;
+  const leaseId = `${process.pid}-${Date.now()}-${randomUUID()}`;
+  const directory = configuredDirectory();
+  if (!directory) {
+    return { leaseId, leasePath: null };
+  }
+  const leaseDir = join(/*turbopackIgnore: true*/ directory, BACKUP_LEASE_DIR_NAME);
+  const leasePath = join(/*turbopackIgnore: true*/ leaseDir, `${leaseId}.lease.json`);
+  try {
+    await mkdir(/*turbopackIgnore: true*/ leaseDir, { recursive: true });
+    const now = Date.now();
+    await writeFile(
+      /*turbopackIgnore: true*/ leasePath,
+      JSON.stringify({
+        leaseId,
+        pid: process.pid,
+        label,
+        startedAt: new Date(now).toISOString(),
+        expiresAt: now + BACKUP_LEASE_TTL_MS,
+      }),
+      { flag: "wx" },
+    );
+    return { leaseId, leasePath };
+  } catch {
+    // لا تُفشل النسخة الاحتياطية إذا تعذّر إنشاء ملف العقد (مثل مجلد للقراءة فقط)؛
+    // يظلّ العدّاد داخل العملية حاميًا للعملية الجارية.
+    return { leaseId, leasePath: null };
+  }
+}
+
+export async function releaseBackupStorageLease(
+  lease: BackupStorageLease | null | undefined,
+): Promise<void> {
+  if (!lease) return;
+  activeInProcessBackupLeases = Math.max(0, activeInProcessBackupLeases - 1);
+  if (lease.leasePath) {
+    await rm(/*turbopackIgnore: true*/ lease.leasePath, { force: true }).catch(() => {});
+  }
+}
+
+/** فحص وجود نسخة احتياطية كاملة قيد التنفيذ (داخل العملية أو عبر عملية أخرى تشارك DOCUMENTS_DIR). */
+export async function hasActiveBackupStorageLease(
+  nowMs = Date.now(),
+): Promise<{ readonly active: boolean; readonly activeCount: number }> {
+  let count = activeInProcessBackupLeases;
+  const directory = configuredDirectory();
+  if (directory) {
+    const leaseDir = join(/*turbopackIgnore: true*/ directory, BACKUP_LEASE_DIR_NAME);
+    try {
+      const entries = await readdir(/*turbopackIgnore: true*/ leaseDir);
+      let diskCount = 0;
+      for (const name of entries) {
+        if (!name.endsWith(".lease.json")) continue;
+        const fullPath = join(/*turbopackIgnore: true*/ leaseDir, name);
+        try {
+          const raw = await readFile(/*turbopackIgnore: true*/ fullPath, "utf8");
+          const parsed = JSON.parse(raw) as { expiresAt?: unknown };
+          const expiresAt = typeof parsed.expiresAt === "number" ? parsed.expiresAt : 0;
+          if (expiresAt > nowMs) {
+            diskCount += 1;
+          } else {
+            // عقد منتهي من عملية متوقفة — يُنظَّف بهدوء.
+            await rm(/*turbopackIgnore: true*/ fullPath, { force: true }).catch(() => {});
+          }
+        } catch {
+          // فشل القراءة/التحليل لعقد حديث يُعامل كنشط (fail-closed) إذا لم يمضِ عليه TTL.
+          const info = await stat(/*turbopackIgnore: true*/ fullPath).catch(() => null);
+          if (info && nowMs - info.mtimeMs < BACKUP_LEASE_TTL_MS) {
+            diskCount += 1;
+          }
+        }
+      }
+      count = Math.max(count, diskCount);
+    } catch {
+      // مجلد العقود غير موجود بعد — لا توجد نسخ جارية من عمليات أخرى.
+    }
+  }
+  return { active: count > 0, activeCount: count };
+}
+
+/**
+ * فحص قابلية الحذف والكتابة في المجلد الأب الفعلي للملف دون تحريك الملف الأصلي أو المساس به.
+ * يُستخدم قبل اعتماد حذف الصف في قاعدة البيانات بحيث تبقى النسخ الاحتياطية والملف سليمين إذا كان القرص للقراءة فقط.
+ */
+export async function probeStorageDeleteCapability(
+  key: string,
+): Promise<{ readonly exists: boolean; readonly sizeBytes: number }> {
+  if (!isSafeKey(key)) {
+    throw new Error("invalid_storage_key");
+  }
+  const directory = configuredDirectory();
+  if (!directory) {
+    throw new Error("storage_not_configured");
+  }
+  const fullPath = join(/*turbopackIgnore: true*/ directory, key);
+  let sizeBytes = 0;
+  try {
+    const info = await stat(/*turbopackIgnore: true*/ fullPath);
+    if (!info.isFile()) return { exists: false, sizeBytes: 0 };
+    sizeBytes = Number(info.size);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") return { exists: false, sizeBytes: 0 };
+    throw error;
+  }
+
+  const probePath = join(/*turbopackIgnore: true*/ dirname(fullPath), `.purge-probe-${randomUUID()}`);
+  await writeFile(/*turbopackIgnore: true*/ probePath, "ok", { flag: "wx" });
+  await rm(/*turbopackIgnore: true*/ probePath, { force: false });
+  return { exists: true, sizeBytes };
+}
+
+export interface StrictUnlinkResult {
+  readonly removed: true;
+  readonly alreadyMissing: boolean;
+  readonly sizeBytes: number;
+}
+
+/**
+ * حذف فيزيائي صارم لملف داخل DOCUMENTS_DIR مع التحقق الفعلي بعد الإزالة من غيابه (`ENOENT`).
+ * لا يُعيد نجاحًا إلا بعد ثبوت اختفاء الملف فعليًا من القرص.
+ */
+export async function unlinkFileByKeyStrict(key: string): Promise<StrictUnlinkResult> {
+  if (!isSafeKey(key)) {
+    throw new Error("invalid_storage_key");
+  }
+  const directory = configuredDirectory();
+  if (!directory) {
+    throw new Error("storage_not_configured");
+  }
+  const fullPath = join(/*turbopackIgnore: true*/ directory, key);
+  let sizeBytes = 0;
+  let alreadyMissing = false;
+  try {
+    const info = await stat(/*turbopackIgnore: true*/ fullPath);
+    if (!info.isFile()) {
+      throw new Error("storage_target_not_file");
+    }
+    sizeBytes = Number(info.size);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") {
+      alreadyMissing = true;
+    } else {
+      throw error;
+    }
+  }
+
+  if (!alreadyMissing) {
+    await rm(/*turbopackIgnore: true*/ fullPath, { force: false });
+    // تحقق صارم بعد الإزالة: يجب أن يعيد stat الخطأ ENOENT.
+    const stillThere = await stat(/*turbopackIgnore: true*/ fullPath)
+      .then(() => true)
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error?.code === "ENOENT") return false;
+        throw error;
+      });
+    if (stillThere) {
+      throw new Error("storage_file_still_present_after_unlink");
+    }
+  }
+
+  const level2 = dirname(fullPath);
+  const level1 = dirname(level2);
+  if (level2 !== directory && level2.startsWith(directory)) {
+    await rmdir(/*turbopackIgnore: true*/ level2).catch(() => {});
+  }
+  if (level1 !== directory && level1.startsWith(directory)) {
+    await rmdir(/*turbopackIgnore: true*/ level1).catch(() => {});
+  }
+
+  return { removed: true, alreadyMissing, sizeBytes };
+}
+
 
 

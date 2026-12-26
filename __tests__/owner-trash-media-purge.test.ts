@@ -183,8 +183,10 @@ describe("Safe permanent media purge — unit, security & contract checks", () =
       POST: ["admin"],
     });
     expect(AUDIT_LABEL["document.restore"]).toMatch(/[؀-ۿ]/);
+    expect(AUDIT_LABEL["document.permanent_purge_pending"]).toMatch(/[؀-ۿ]/);
     expect(AUDIT_LABEL["document.permanent_purge"]).toMatch(/[؀-ۿ]/);
     expect(AUDIT_LABEL["document.permanent_purge_failed"]).toMatch(/[؀-ۿ]/);
+    expect(SENSITIVE_ACTIONS).toContain("document.permanent_purge_pending");
     expect(SENSITIVE_ACTIONS).toContain("document.permanent_purge");
     expect(SENSITIVE_ACTIONS).toContain("document.permanent_purge_failed");
     expect(OWNER_RESERVED_OPERATIONS.map((o) => o.key)).toContain(

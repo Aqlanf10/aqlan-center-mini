@@ -259,8 +259,9 @@ export function OwnerTrashMediaPurgePanel({
       const json = await res.json();
       if (!res.ok) {
         setError(json.message ?? "تعذّر تنفيذ الحذف النهائي الآمن.");
-        if (json.code === "stale_preview") {
+        if (json.code === "stale_preview" || json.code === "storage_unlink_pending_retry") {
           setPurgePreview(null);
+          await loadMediaBin();
         }
         return;
       }
@@ -279,6 +280,31 @@ export function OwnerTrashMediaPurgePanel({
     }
   }
 
+  async function handleReconcilePending() {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/owner/trash/media-purge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation: "reconcile" }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.message ?? "تعذّر استئناف إزالة الملفات المعلّقة.");
+        return;
+      }
+      setMessage(json.summaryAr ?? "تم تحديث حالة الملفات المعلّقة.");
+      await loadMediaBin();
+      await onChanged?.();
+    } catch {
+      setError("حدث خطأ في الاتصال أثناء استئناف إزالة الملفات المعلّقة.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="min-w-0 w-full max-w-full space-y-3.5" data-testid="owner-media-purge-section">
       {/* Security & backup guarantee banner */}
@@ -289,7 +315,7 @@ export function OwnerTrashMediaPurgePanel({
             <span>الحذف النهائي الآمن للصور والمستندات لتحرير المساحة (للمالك الموثّق فقط)</span>
           </div>
           <p className="text-[11px] leading-5 text-amber-900/90 [overflow-wrap:anywhere]">
-            يقتصر الحذف النهائي على الملفات غير الضرورية الموجودة في السلة بعد فحص جميع ارتباطاتها. يُمنع حذف أي ملف مرتبط بتقرير معتمد أو سجل علاجي مقفل أو سيفالو أو تقويم أو وصفة أو موافقة أو محتوى مشترك. لا تُمسّ أي نسخة احتياطية ولا يوجد حذف تلقائي بعد 30 يومًا.
+            يقتصر الحذف النهائي على الملفات غير الضرورية الموجودة في السلة بعد فحص جميع ارتباطاتها. يُمنع حذف أي ملف مرتبط بتقرير معتمد أو سجل علاجي مقفل أو سيفالو أو تقويم أو وصفة أو موافقة أو محتوى مشترك. لا تُمسّ أي نسخة احتياطية سابقة أو جارية، ولا تُسجَّل المساحة المحرّرة إلا بعد التأكد الفعلي من إزالة الملف من القرص.
           </p>
         </div>
         <button
@@ -302,6 +328,45 @@ export function OwnerTrashMediaPurgePanel({
           تحديث الوسائط
         </button>
       </div>
+
+      {/* Active backup protection notice */}
+      {data?.backupInProgress && (
+        <div
+          role="status"
+          data-testid="owner-media-backup-in-progress"
+          className="flex min-w-0 items-center gap-2 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-[11px] font-bold text-sky-900 [overflow-wrap:anywhere]"
+        >
+          <ShieldAlert className="h-4 w-4 shrink-0 text-sky-700" />
+          <span>توجد نسخة احتياطية كاملة قيد التنفيذ حاليًا — الحذف النهائي موقوف مؤقتًا حتى اكتمال النسخة لضمان سلامة الأرشيف.</span>
+        </div>
+      )}
+
+      {/* Pending physical unlink recovery banner */}
+      {(data?.pendingUnlinkItems.length ?? 0) > 0 && (
+        <div
+          data-testid="owner-media-pending-unlink-banner"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-[11px] text-amber-950"
+        >
+          <div className="min-w-0 flex-1 space-y-0.5 [overflow-wrap:anywhere]">
+            <div className="font-black">
+              ملفات معلّقة بانتظار الإزالة الفعلية من القرص ({data?.totals.pendingUnlinkCount ?? 0} ملف · {formatBytes(data?.totals.pendingUnlinkBytes ?? 0)} لم تُحتسب كمساحة محرّرة بعد)
+            </div>
+            <div className="text-[10px] text-amber-900">
+              لم تُسجَّل أي مساحة محرّرة لهذه الملفات بعد، ويستأنف النظام إزالتها تلقائيًا أو عند النقر أدناه فور توفر القرص وانتهاء النسخ الاحتياطي.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleReconcilePending()}
+            disabled={busy}
+            data-testid="owner-media-reconcile-btn"
+            className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg bg-amber-700 px-3 py-1 font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+          >
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+            استئناف الإزالة الآن
+          </button>
+        </div>
+      )}
 
       {/* Summary metrics */}
       <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-4">

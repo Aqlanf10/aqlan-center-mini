@@ -3,13 +3,12 @@ import type { SessionPayload } from "./auth";
 import { parseStoredConsent } from "./consent-record";
 import { insertAuditRow, type DbClient } from "./db";
 import {
-  commitStagedRemoval,
-  rollbackStagedRemoval,
-  stageRemoveFileByKey,
+  hasActiveBackupStorageLease,
+  probeStorageDeleteCapability,
   statFileByKey,
+  unlinkFileByKeyStrict,
   type FileKeyStat,
-  type StageRemoveFileResult,
-  type StagedFileRemoval,
+  type StrictUnlinkResult,
 } from "./files";
 import { parseLoginPhotoAsset } from "./login-photo";
 import { isSafeKey } from "./storage";
@@ -23,9 +22,18 @@ import { isSafeKey } from "./storage";
  * 3. الإخفاق الآمن (Fail-Closed): أي ملف مرتبط بتقرير معتمد، سجل علاجي مقفل، تحليل سيفالو،
  *    جلسة تقويم مقفلة، مساحة عمل أو مراجعة تقويم، موافقة/إقرار، وصفة، ملف ثلاثي الأبعاد/DICOM،
  *    أو محتوى مشترك على القرص يُحظر حذفه نهائيًا.
- * 4. حذف فيزيائي على مرحلتين (2-Phase): ترحيل ذرّي (`rename`) قبل اعتماد معاملة قاعدة البيانات،
- *    والتراجع الذرّي (`rollback`) إن فشل الحفظ أو تغيّر إثبات الملكية، والإزالة النهائية فقط بعد `COMMIT`.
- * 5. سجل تدقيق غير قابل للمحو (`audit_log`) + دفتر إعادة طلب آمن (Idempotent) في `hr_settings` بلا هجرات جديدة.
+ * 4. التزامن مع النسخ الاحتياطي الكامل: يُمنع الحذف النهائي أو الإزالة الفيزيائية أثناء وجود أي
+ *    عقد نسخة احتياطية كاملة جارٍ (`hasActiveBackupStorageLease`) حتى لا يفقد الأرشيف ملفًا قيد النسخ.
+ * 5. آلة حالة قابلة للاستئناف بعد الانقطاع (Crash-Resumable):
+ *    - المرحلة 1 (معاملة DB): فحص صلاحية الكتابة على المجلد دون تحريك الملف، ثم حذف صف
+ *      `patient_documents` وتسجيل إيصال `status: "pending_unlink"` مع `bytesFreed: 0`
+ *      وسجل تدقيق `document.permanent_purge_pending`.
+ *    - المرحلة 2 (بعد COMMIT): التحقق مجددًا من عدم وجود نسخة احتياطية جارية ولا مرجع جديد
+ *      لنفس البصمة، ثم الإزالة الفيزيائية الصارمة (`unlinkFileByKeyStrict` مع تحقق `ENOENT`).
+ *    - المرحلة 3 (اعتماد نهائي): لا تُسجَّل المساحة المحرّرة (`bytesFreed`) ولا سجل التدقيق
+ *      النهائي (`document.permanent_purge`) إلا بعد ثبوت اختفاء الملف من القرص فعليًا!
+ *    - لو انقطع الخادم أو فشلت الإزالة الفيزيائية، يبقى الإيصال `pending_unlink` بمساحة `0`
+ *      ويُستأنف تلقائيًا عند إعادة المحاولة أو فتح سلة الوسائط أو أمر `reconcile`.
  */
 
 export const OWNER_MEDIA_PURGE_LEDGER_KEY = "owner_media_purge_ledger_v1";
@@ -74,16 +82,16 @@ export class OwnerMediaPurgeError extends Error {
 
 export interface MediaPurgeStorageAdapter {
   statFileByKey(key: string): Promise<FileKeyStat>;
-  stageRemoveFileByKey(key: string): Promise<StageRemoveFileResult>;
-  rollbackStagedRemoval(staged: StagedFileRemoval): Promise<void>;
-  commitStagedRemoval(staged: StagedFileRemoval): Promise<void>;
+  probeStorageDeleteCapability(key: string): Promise<{ readonly exists: boolean; readonly sizeBytes: number }>;
+  unlinkFileByKeyStrict(key: string): Promise<StrictUnlinkResult>;
+  hasActiveBackupStorageLease(nowMs?: number): Promise<{ readonly active: boolean; readonly activeCount: number }>;
 }
 
 export const DEFAULT_MEDIA_PURGE_STORAGE: MediaPurgeStorageAdapter = {
   statFileByKey,
-  stageRemoveFileByKey,
-  rollbackStagedRemoval,
-  commitStagedRemoval,
+  probeStorageDeleteCapability,
+  unlinkFileByKeyStrict,
+  hasActiveBackupStorageLease,
 };
 
 export interface MediaPurgeBlocker {
@@ -138,8 +146,14 @@ export interface OwnerSoftTrashCandidateMedia {
   readonly uploadedAt: string;
 }
 
+export type PermanentMediaPurgeStatus =
+  | "pending_unlink"
+  | "completed"
+  | "completed_shared_retained";
+
 export interface PermanentMediaPurgeReceipt {
   readonly purgeId: string;
+  readonly status: PermanentMediaPurgeStatus;
   readonly documentId: number;
   readonly patientId: number;
   readonly patientNumber: string | null;
@@ -147,25 +161,36 @@ export interface PermanentMediaPurgeReceipt {
   readonly title: string;
   readonly kind: string;
   readonly mimeType: string;
+  /** المساحة المحرّرة فعليًا على القرص — تبقى 0 تمامًا حتى يثبت اختفاء الملف من القرص (ENOENT). */
   readonly bytesFreed: number;
+  readonly pendingBytesToFree: number;
   readonly dbSizeBytes: number;
+  readonly storageKey: string;
+  readonly sha256: string;
   readonly storageKeyPrefix: string;
   readonly sha256Prefix: string;
   readonly reason: string;
   readonly purgedAt: string;
+  readonly finalizedAt: string | null;
   readonly purgedBy: string;
   readonly idempotencyKey: string | null;
+  readonly unlinkAttempts: number;
+  readonly lastUnlinkError: string | null;
 }
 
 export interface OwnerTrashedMediaBinView {
   readonly retentionDays: number;
   readonly autoPurge: false;
+  readonly backupInProgress: boolean;
   readonly trashedItems: readonly OwnerTrashedMediaItem[];
   readonly activeCandidates: readonly OwnerSoftTrashCandidateMedia[];
+  readonly pendingUnlinkItems: readonly PermanentMediaPurgeReceipt[];
   readonly purgedHistory: readonly PermanentMediaPurgeReceipt[];
   readonly totals: {
     readonly trashedCount: number;
     readonly trashedTotalBytes: number;
+    readonly pendingUnlinkCount: number;
+    readonly pendingUnlinkBytes: number;
     readonly purgedCount: number;
     readonly totalBytesFreed: number;
   };
@@ -204,6 +229,7 @@ export interface OwnerMediaPurgePreview {
 
 export interface ExecuteMediaPurgeResult {
   readonly ok: true;
+  readonly status: PermanentMediaPurgeStatus;
   readonly idempotentReplay: boolean;
   readonly alreadyPurged: boolean;
   readonly bytesFreed: number;
@@ -211,6 +237,19 @@ export interface ExecuteMediaPurgeResult {
   readonly receipt: PermanentMediaPurgeReceipt;
   readonly summaryAr: string;
 }
+
+export interface ReconcilePendingPurgesResult {
+  readonly attempted: number;
+  readonly completed: number;
+  readonly retainedShared: number;
+  readonly deferredForBackup: number;
+  readonly failed: number;
+  readonly bytesFreedNow: number;
+}
+
+export type PrepareMediaPurgeOutcome =
+  | { readonly kind: "already_completed"; readonly result: ExecuteMediaPurgeResult }
+  | { readonly kind: "pending_unlink"; readonly receipt: PermanentMediaPurgeReceipt; readonly resumed: boolean };
 
 interface DocumentRow {
   id: number;
@@ -247,6 +286,39 @@ function toIso(value: string | Date | null | undefined): string | null {
 
 function isImageMime(mimeType: string): boolean {
   return mimeType.toLowerCase().startsWith("image/");
+}
+
+function normalizeReceipt(raw: Partial<PermanentMediaPurgeReceipt> & { purgeId: string; documentId: number }): PermanentMediaPurgeReceipt {
+  const status: PermanentMediaPurgeStatus =
+    raw.status === "pending_unlink" || raw.status === "completed_shared_retained"
+      ? raw.status
+      : "completed";
+  const bytesFreed = status === "completed" ? Number(raw.bytesFreed ?? 0) : 0;
+  return {
+    purgeId: raw.purgeId,
+    status,
+    documentId: Number(raw.documentId),
+    patientId: Number(raw.patientId ?? 0),
+    patientNumber: raw.patientNumber ?? null,
+    patientName: raw.patientName ?? "",
+    title: raw.title ?? "",
+    kind: raw.kind ?? "other",
+    mimeType: raw.mimeType ?? "application/octet-stream",
+    bytesFreed,
+    pendingBytesToFree: Number(raw.pendingBytesToFree ?? raw.bytesFreed ?? 0),
+    dbSizeBytes: Number(raw.dbSizeBytes ?? 0),
+    storageKey: raw.storageKey ?? "",
+    sha256: raw.sha256 ?? "",
+    storageKeyPrefix: raw.storageKeyPrefix ?? (raw.storageKey ? raw.storageKey.slice(0, 14) : ""),
+    sha256Prefix: raw.sha256Prefix ?? (raw.sha256 ? raw.sha256.slice(0, 12) : ""),
+    reason: raw.reason ?? "",
+    purgedAt: raw.purgedAt ?? "",
+    finalizedAt: raw.finalizedAt ?? (status === "completed" ? (raw.purgedAt ?? null) : null),
+    purgedBy: raw.purgedBy ?? "",
+    idempotencyKey: raw.idempotencyKey ?? null,
+    unlinkAttempts: Number(raw.unlinkAttempts ?? 0),
+    lastUnlinkError: raw.lastUnlinkError ?? null,
+  };
 }
 
 export function isValidPurgeConfirmPhrase(phrase: unknown): boolean {
@@ -347,7 +419,7 @@ async function readPurgeLedger(
     );
   }
   const { rows } = await client.query<{
-    value: { version: number; items: PermanentMediaPurgeReceipt[] };
+    value: { version: number; items: Array<Partial<PermanentMediaPurgeReceipt> & { purgeId: string; documentId: number }> };
   }>(
     `SELECT value FROM hr_settings WHERE key = $1 ${lock ? "FOR UPDATE" : ""}`,
     [OWNER_MEDIA_PURGE_LEDGER_KEY],
@@ -361,7 +433,7 @@ async function readPurgeLedger(
       "تعذّرت قراءة سجل الحذف النهائي الآمن للوسائط.",
     );
   }
-  return ledger.items;
+  return ledger.items.map(normalizeReceipt);
 }
 
 async function writePurgeLedger(
@@ -434,7 +506,7 @@ export async function inspectSharedStorageReferences(
     `SELECT COUNT(*)::int AS cnt
        FROM patient_documents
       WHERE id <> $1
-        AND (storage_key = $2 OR sha256 = $3)`,
+        AND (storage_key = $2 OR ($3 <> '' AND sha256 = $3))`,
     [documentId, storageKey, sha256],
   );
   const otherDocumentsCount = Number(otherDocs?.cnt ?? 0);
@@ -444,7 +516,7 @@ export async function inspectSharedStorageReferences(
     const { rows: [expRow] } = await client.query<{ cnt: number }>(
       `SELECT COUNT(*)::int AS cnt
          FROM expense_attachments
-        WHERE storage_key = $1 OR sha256 = $2`,
+        WHERE storage_key = $1 OR ($2 <> '' AND sha256 = $2)`,
       [storageKey, sha256],
     );
     expenseAttachmentsCount = Number(expRow?.cnt ?? 0);
@@ -460,10 +532,11 @@ export async function inspectSharedStorageReferences(
     if (raw.trim()) {
       const parsed = parseLoginPhotoAsset(raw);
       if (parsed) {
-        loginPhotoMatch = parsed.key === storageKey || parsed.sha256 === sha256;
+        loginPhotoMatch =
+          parsed.key === storageKey || (Boolean(sha256) && parsed.sha256 === sha256);
       } else {
-        // Fail closed if setting is unparseable yet mentions the key/hash
-        loginPhotoMatch = raw.includes(storageKey) || raw.includes(sha256);
+        loginPhotoMatch =
+          raw.includes(storageKey) || (Boolean(sha256) && raw.includes(sha256));
       }
     }
   }
@@ -765,7 +838,6 @@ export async function inspectDocumentPurgeEligibility(
           message: "الملف مرتبط بزيارة علاجية مقفلة أو موقّعة أو مفوترة ويُمنع حذفه نهائيًا.",
         });
       } else {
-        // Even on an unsigned visit, block if clinical procedures, diagnoses, or prescriptions exist.
         const clinicalTables = ["prescriptions", "patient_diagnoses", "visit_procedures"];
         for (const tbl of clinicalTables) {
           if (await tableExists(client, tbl)) {
@@ -956,7 +1028,23 @@ export async function inspectDocumentPurgeEligibility(
         : `مشترك مع ${sharedReferences.totalOtherReferences} مرجع آخر (مستندات: ${sharedReferences.otherDocumentsCount}، مصروفات: ${sharedReferences.expenseAttachmentsCount}${sharedReferences.loginPhotoMatch ? "، صورة الدخول" : ""}).`,
   });
 
-  // 7. Storage key validation & physical disk presence
+  // 7. In-progress full backup check + Storage key validation & physical disk presence
+  const backupLease = await storage.hasActiveBackupStorageLease(nowMs);
+  if (backupLease.active) {
+    blockers.push({
+      code: "backup_in_progress",
+      message: "توجد نسخة احتياطية كاملة قيد التنفيذ حاليًا؛ يُمنع الحذف النهائي حتى تنتهي النسخة الاحتياطية حفاظًا على اتساق الأرشيف.",
+    });
+  }
+  checks.push({
+    code: "backup_not_running",
+    labelAr: "عدم تعارض الحذف مع نسخة احتياطية قيد التنفيذ",
+    passed: !backupLease.active,
+    detailAr: backupLease.active
+      ? "نسخة احتياطية كاملة جارية الآن — انتظر اكتمالها ثم أعد المحاولة."
+      : "لا توجد نسخة احتياطية كاملة قيد التنفيذ حاليًا.",
+  });
+
   const safeKey = isSafeKey(doc.storage_key);
   let diskStat: FileKeyStat = { exists: false, sizeBytes: 0 };
   if (!safeKey) {
@@ -988,7 +1076,7 @@ export async function inspectDocumentPurgeEligibility(
   const expectedReclaimableBytes = eligible ? diskStat.sizeBytes : 0;
 
   const purgeToken = sha256Hex({
-    v: 1,
+    v: 2,
     documentId: doc.id,
     patientId: doc.patient_id,
     rowRevision: doc.row_revision,
@@ -1031,18 +1119,22 @@ export async function inspectDocumentPurgeEligibility(
     purgeToken,
     requiredConfirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
     backupsUntouchedGuaranteeAr:
-      "لا يمسّ هذا الإجراء أي نسخة احتياطية سابقة أو بيانات مرضى أخرى؛ ويقتصر على تحرير مساحة هذا الملف غير المرتبط داخل مجلد المستندات فقط.",
+      "لا يمسّ هذا الإجراء أي نسخة احتياطية سابقة أو جارية، ولا تُسجَّل المساحة المحرّرة إلا بعد التأكد الفعلي من إزالة الملف من القرص.",
   };
 }
 
 export async function loadOwnerTrashedMediaView(
   client: DbClient,
   now = new Date(),
+  storage: MediaPurgeStorageAdapter = DEFAULT_MEDIA_PURGE_STORAGE,
 ): Promise<OwnerTrashedMediaBinView> {
   const nowMs = now.getTime();
   const hasDocs = await tableExists(client, "patient_documents");
   const hasPatients = await tableExists(client, "patients");
-  const purgedHistory = (await readPurgeLedger(client, false)).slice().reverse();
+  const allReceipts = (await readPurgeLedger(client, false)).slice().reverse();
+  const pendingUnlinkItems = allReceipts.filter((r) => r.status === "pending_unlink");
+  const purgedHistory = allReceipts.filter((r) => r.status !== "pending_unlink");
+  const backupStatus = await storage.hasActiveBackupStorageLease(nowMs);
 
   let trashedItems: OwnerTrashedMediaItem[] = [];
   let activeCandidates: OwnerSoftTrashCandidateMedia[] = [];
@@ -1151,17 +1243,25 @@ export async function loadOwnerTrashedMediaView(
   }
 
   const trashedTotalBytes = trashedItems.reduce((sum, item) => sum + item.sizeBytes, 0);
-  const totalBytesFreed = purgedHistory.reduce((sum, item) => sum + Number(item.bytesFreed ?? 0), 0);
+  const pendingUnlinkBytes = pendingUnlinkItems.reduce((sum, item) => sum + item.pendingBytesToFree, 0);
+  // المساحة المحررة تجمع فقط العناصر المكتملة فعليًا بعد ثبوت اختفاء ملفاتها من القرص!
+  const totalBytesFreed = purgedHistory
+    .filter((item) => item.status === "completed")
+    .reduce((sum, item) => sum + Number(item.bytesFreed ?? 0), 0);
 
   return {
     retentionDays: OWNER_MEDIA_TRASH_RETENTION_DAYS,
     autoPurge: false,
+    backupInProgress: backupStatus.active,
     trashedItems,
     activeCandidates,
+    pendingUnlinkItems,
     purgedHistory,
     totals: {
       trashedCount: trashedItems.length,
       trashedTotalBytes,
+      pendingUnlinkCount: pendingUnlinkItems.length,
+      pendingUnlinkBytes,
       purgedCount: purgedHistory.length,
       totalBytesFreed,
     },
@@ -1194,7 +1294,6 @@ export async function softTrashDocumentForOwner(
     throw new OwnerMediaPurgeError("already_in_trash", 409, "هذا الملف موجود بالفعل في سلة المحذوفات.");
   }
 
-  // Block moving protected clinical/analysis/locked documents into trash
   if (PROTECTED_RETENTION_KINDS.has(doc.kind) || parseStoredConsent(doc.note) !== null) {
     throw new OwnerMediaPurgeError(
       "retention_protected",
@@ -1311,7 +1410,6 @@ export async function restoreTrashedDocumentForOwner(
 
   const doc = await fetchDocumentRow(client, input.documentId, true);
   if (!doc) {
-    // Check if permanently purged previously
     const ledger = await readPurgeLedger(client, false);
     if (ledger.some((item) => item.documentId === input.documentId)) {
       throw new OwnerMediaPurgeError(
@@ -1367,13 +1465,12 @@ export async function restoreTrashedDocumentForOwner(
 }
 
 /**
- * تنفيذ الحذف النهائي الآمن لملف غير مرتبط موجود داخل سلة المالك.
- *
- * ملاحظة معمارية مهمة:
- * تُعيد هذه الدالة `stagedRemoval` ليتم استدعاء `commitStagedRemoval` فقط بعد نجاح `COMMIT`
- * وتأكيد إثبات الملكية الثالث، واستدعاء `rollbackStagedRemoval` تلقائيًا عند أي فشل قبل `COMMIT`.
+ * المرحلة 1 (داخل معاملة قاعدة البيانات):
+ * فحص الأهلية والنسخ الاحتياطي وقابلية الحذف على القرص دون تحريك الملف الأصلي،
+ * ثم فصل صف `patient_documents` وتسجيل إيصال `pending_unlink` بمساحة `bytesFreed = 0`
+ * بحيث لا يُعلن تحرير المساحة أبدًا قبل ثبوت اختفاء الملف الفيزيائي في المرحلة 2.
  */
-export async function executeOwnerTrashedMediaPurge(
+export async function prepareOwnerTrashedMediaPurge(
   client: DbClient,
   session: SessionPayload,
   input: {
@@ -1386,10 +1483,7 @@ export async function executeOwnerTrashedMediaPurge(
   },
   now = new Date(),
   storage: MediaPurgeStorageAdapter = DEFAULT_MEDIA_PURGE_STORAGE,
-): Promise<{
-  result: ExecuteMediaPurgeResult;
-  stagedRemoval: StagedFileRemoval | null;
-}> {
+): Promise<PrepareMediaPurgeOutcome> {
   const reason = input.reason.trim();
   if (reason.length < 3 || reason.length > 240) {
     throw new OwnerMediaPurgeError(
@@ -1419,52 +1513,55 @@ export async function executeOwnerTrashedMediaPurge(
       ? input.idempotencyKey.trim().slice(0, 120)
       : null;
 
-  // 1. Serialize all permanent media purges via the immutable ledger row lock.
+  // 1. Serialize all permanent media purges via the ledger row lock.
   const ledger = await readPurgeLedger(client, true, session.username);
 
-  // 2. Idempotent replay handling (by explicit key or already-purged documentId).
-  if (idempotencyKey) {
-    const byKey = ledger.find((entry) => entry.idempotencyKey === idempotencyKey);
-    if (byKey) {
-      if (byKey.documentId !== input.documentId) {
-        throw new OwnerMediaPurgeError(
-          "idempotency_key_conflict",
-          409,
-          "مفتاح منع التكرار مستخدم مسبقًا لملف آخر.",
-        );
-      }
-      return {
-        stagedRemoval: null,
-        result: {
-          ok: true,
-          idempotentReplay: true,
-          alreadyPurged: true,
-          bytesFreed: 0,
-          originalBytesFreed: byKey.bytesFreed,
-          receipt: byKey,
-          summaryAr: `تم تنفيذ الحذف النهائي لهذا الملف مسبقًا (إعادة طلب آمنة بلا أثر مكرر؛ المساحة المحررة سابقًا ${byKey.bytesFreed.toLocaleString("en-US")} بايت).`,
-        },
-      };
-    }
+  // 2. Idempotency & crash-resume lookup.
+  const existingByKey = idempotencyKey
+    ? ledger.find((entry) => entry.idempotencyKey === idempotencyKey)
+    : undefined;
+  if (existingByKey && existingByKey.documentId !== input.documentId) {
+    throw new OwnerMediaPurgeError(
+      "idempotency_key_conflict",
+      409,
+      "مفتاح منع التكرار مستخدم مسبقًا لملف آخر.",
+    );
   }
-
-  const byDocId = ledger.find((entry) => entry.documentId === input.documentId);
-  if (byDocId) {
+  const existing = existingByKey ?? ledger.find((entry) => entry.documentId === input.documentId);
+  if (existing) {
+    if (existing.status === "pending_unlink") {
+      // لم يكتمل الحذف الفيزيائي بعد — نُعيد استئنافه في المرحلة 2 بدل الإدعاء الكاذب بالإتمام!
+      return { kind: "pending_unlink", receipt: existing, resumed: true };
+    }
     return {
-      stagedRemoval: null,
+      kind: "already_completed",
       result: {
         ok: true,
+        status: existing.status,
         idempotentReplay: true,
         alreadyPurged: true,
         bytesFreed: 0,
-        originalBytesFreed: byDocId.bytesFreed,
-        receipt: byDocId,
-        summaryAr: `تم حذف هذا الملف نهائيًا مسبقًا (طلب مكرر آمن بلا أثر إضافي؛ المساحة المحررة سابقًا ${byDocId.bytesFreed.toLocaleString("en-US")} بايت).`,
+        originalBytesFreed: existing.bytesFreed,
+        receipt: existing,
+        summaryAr:
+          existing.status === "completed_shared_retained"
+            ? "تم فصل سجل الملف سابقًا مع الإبقاء على المحتوى الفعلي لظهور مرجع مشترك (المساحة المحرّرة 0 بايت)."
+            : `تم الحذف النهائي لهذا الملف مسبقًا (إعادة طلب آمنة بلا أثر مكرر؛ المساحة المحرّرة سابقًا ${existing.bytesFreed.toLocaleString("en-US")} بايت).`,
       },
     };
   }
 
-  // 3. Lock the document row and serialize on storage_key via PostgreSQL advisory lock.
+  // 3. Fail-closed check: refuse starting a purge if a full backup is running!
+  const backupBeforeLock = await storage.hasActiveBackupStorageLease(now.getTime());
+  if (backupBeforeLock.active) {
+    throw new OwnerMediaPurgeError(
+      "backup_in_progress",
+      409,
+      "توجد نسخة احتياطية كاملة قيد التنفيذ حاليًا؛ يُمنع الحذف النهائي حتى تنتهي النسخة الاحتياطية حفاظًا على سلامة الأرشيف.",
+    );
+  }
+
+  // 4. Lock document row and serialize on storage_key via PostgreSQL advisory lock.
   const doc = await fetchDocumentRow(client, input.documentId, true);
   if (!doc) {
     throw new OwnerMediaPurgeError("document_not_found", 404, "المستند أو الصورة المطلوبة غير موجودة.");
@@ -1475,7 +1572,7 @@ export async function executeOwnerTrashedMediaPurge(
     [doc.storage_key],
   );
 
-  // 4. Recompute full fail-closed eligibility & reference audit under lock.
+  // 5. Recompute full fail-closed eligibility under lock.
   const preview = await inspectDocumentPurgeEligibility(client, input.documentId, now, storage, true);
   if (!preview.eligible) {
     const first = preview.blockers[0];
@@ -1493,18 +1590,18 @@ export async function executeOwnerTrashedMediaPurge(
     );
   }
 
-  // 5. Phase 1 of 2-phase disk removal: atomically stage the file before deleting DB row.
-  let stageOutcome: StageRemoveFileResult;
+  // 6. Probe parent directory write/delete capability WITHOUT moving or modifying the target file.
+  let probe: { readonly exists: boolean; readonly sizeBytes: number };
   try {
-    stageOutcome = await storage.stageRemoveFileByKey(doc.storage_key);
+    probe = await storage.probeStorageDeleteCapability(doc.storage_key);
   } catch {
     throw new OwnerMediaPurgeError(
       "storage_delete_failed",
       503,
-      "تعذّر حذف الملف الفعلي من وحدة التخزين. تم إلغاء العملية بالكامل وبقي السجل والملف سليمين دون أي مرجع مكسور.",
+      "تعذّر التحقق من صلاحية الكتابة على وحدة التخزين؛ تم إلغاء العملية بالكامل وبقي السجل والملف سليمين.",
     );
   }
-  if (stageOutcome.status === "missing") {
+  if (!probe.exists) {
     throw new OwnerMediaPurgeError(
       "storage_file_missing",
       409,
@@ -1512,11 +1609,21 @@ export async function executeOwnerTrashedMediaPurge(
     );
   }
 
-  const staged = stageOutcome.staged;
+  // 7. Re-verify no backup started while we were probing.
+  const backupBeforeDelete = await storage.hasActiveBackupStorageLease(now.getTime());
+  if (backupBeforeDelete.active) {
+    throw new OwnerMediaPurgeError(
+      "backup_in_progress",
+      409,
+      "بدأت نسخة احتياطية كاملة أثناء تنفيذ الطلب؛ تم إلغاء الحذف النهائي حفاظًا على سلامة الأرشيف.",
+    );
+  }
+
   const purgedAt = now.toISOString();
   const purgeId = randomUUID();
-  const receipt: PermanentMediaPurgeReceipt = {
+  const pendingReceipt: PermanentMediaPurgeReceipt = {
     purgeId,
+    status: "pending_unlink",
     documentId: doc.id,
     patientId: doc.patient_id,
     patientNumber: preview.patientNumber,
@@ -1524,71 +1631,329 @@ export async function executeOwnerTrashedMediaPurge(
     title: doc.title,
     kind: doc.kind,
     mimeType: doc.mime_type,
-    bytesFreed: staged.sizeBytes,
+    // لا تُسجَّل المساحة كمحرّرة إطلاقًا قبل إثبات اختفاء الملف من القرص (ENOENT) في المرحلة 2!
+    bytesFreed: 0,
+    pendingBytesToFree: probe.sizeBytes,
     dbSizeBytes: preview.dbSizeBytes,
+    storageKey: doc.storage_key,
+    sha256: doc.sha256,
     storageKeyPrefix: doc.storage_key.slice(0, 14),
     sha256Prefix: doc.sha256.slice(0, 12),
     reason,
     purgedAt,
+    finalizedAt: null,
     purgedBy: session.username,
     idempotencyKey,
+    unlinkAttempts: 0,
+    lastUnlinkError: null,
   };
 
-  // 6. Execute atomic DB deletion + immutable ledger append + immutable audit log.
-  //    On ANY DB error, roll back the staged file immediately to keep DB & disk 100% consistent.
-  try {
-    const deleted = await client.query(
-      "DELETE FROM patient_documents WHERE id = $1 AND removed_at IS NOT NULL RETURNING id",
-      [doc.id],
+  const deleted = await client.query(
+    "DELETE FROM patient_documents WHERE id = $1 AND removed_at IS NOT NULL RETURNING id",
+    [doc.id],
+  );
+  if (deleted.rows.length !== 1) {
+    throw new OwnerMediaPurgeError(
+      "stale_preview",
+      409,
+      "تغيّرت حالة الملف أثناء التنفيذ؛ تم التراجع الكامل دون حذف.",
     );
-    if (deleted.rows.length !== 1) {
-      throw new OwnerMediaPurgeError(
-        "stale_preview",
-        409,
-        "تغيّرت حالة الملف أثناء التنفيذ؛ تم التراجع الكامل دون حذف.",
-      );
-    }
+  }
 
-    await writePurgeLedger(client, [...ledger, receipt], session);
+  await writePurgeLedger(client, [...ledger, pendingReceipt], session);
 
+  await insertAuditRow(client, {
+    action: "document.permanent_purge_pending",
+    entity: "patient_document",
+    entityId: doc.id,
+    entityLabel: `${doc.title} (${preview.patientName})`,
+    details: {
+      purgeId,
+      documentId: doc.id,
+      patientId: doc.patient_id,
+      bytesFreed: 0,
+      pendingBytesToFree: probe.sizeBytes,
+      storageKeyPrefix: pendingReceipt.storageKeyPrefix,
+      sha256Prefix: pendingReceipt.sha256Prefix,
+      reason,
+      idempotencyKey,
+    },
+    actor: session.username,
+    actorRole: session.role,
+  });
+
+  return { kind: "pending_unlink", receipt: pendingReceipt, resumed: false };
+}
+
+/**
+ * المرحلة 2 + 3 (بعد COMMIT للمرحلة 1، وكذلك عند الاستئناف بعد الانقطاع):
+ * - تتحقق من عدم وجود نسخة احتياطية جارية ولا مرجع جديد لنفس البصمة تحت قفل `storage_key`.
+ * - تُزيل الملف فعليًا عبر `unlinkFileByKeyStrict` وتتحقق من اختفائه (`ENOENT`).
+ * - فقط بعد ثبوت الإزالة الفيزيائية، تُحدِّث الإيصال إلى `completed` مع `bytesFreed` الحقيقي
+ *   وتكتب سجل التدقيق النهائي غير القابل للمحو `document.permanent_purge`.
+ * - لو فشلت الإزالة الفيزيائية أو كانت هناك نسخة احتياطية جارية، تبقى الحالة `pending_unlink`
+ *   بمساحة `bytesFreed = 0` وقابلة للاستئناف تلقائيًا دون أي تزييف أو فقدان للتتبع.
+ */
+export async function finalizePendingMediaPurge(
+  client: DbClient,
+  session: SessionPayload,
+  purgeId: string,
+  now = new Date(),
+  storage: MediaPurgeStorageAdapter = DEFAULT_MEDIA_PURGE_STORAGE,
+): Promise<ExecuteMediaPurgeResult> {
+  const ledger = await readPurgeLedger(client, true, session.username);
+  const idx = ledger.findIndex((entry) => entry.purgeId === purgeId);
+  if (idx === -1) {
+    throw new OwnerMediaPurgeError("purge_not_found", 404, "إيصال الحذف النهائي المطلوب غير موجود.");
+  }
+
+  const current = ledger[idx];
+  if (current.status !== "pending_unlink") {
+    return {
+      ok: true,
+      status: current.status,
+      idempotentReplay: true,
+      alreadyPurged: true,
+      bytesFreed: 0,
+      originalBytesFreed: current.bytesFreed,
+      receipt: current,
+      summaryAr:
+        current.status === "completed_shared_retained"
+          ? "اكتملت التسوية سابقًا مع الإبقاء على الملف الفعلي لوجود مرجع مشترك (0 بايت)."
+          : `اكتمل الحذف النهائي سابقًا (المساحة المحرّرة سابقًا ${current.bytesFreed.toLocaleString("en-US")} بايت).`,
+    };
+  }
+
+  if (!isSafeKey(current.storageKey)) {
+    throw new OwnerMediaPurgeError("invalid_storage_key", 409, "مفتاح التخزين المسجّل غير صالح.");
+  }
+
+  // Serialize on storage_key so concurrent uploads/purges cannot race physical unlink.
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtext('owner_media_purge_key'), hashtext($1))",
+    [current.storageKey],
+  );
+
+  // Re-check shared references in case identical content was re-uploaded after Phase 1 committed!
+  const sharedNow = await inspectSharedStorageReferences(
+    client,
+    0,
+    current.storageKey,
+    current.sha256,
+  );
+  if (sharedNow.totalOtherReferences > 0) {
+    const finalizedAt = now.toISOString();
+    const updated: PermanentMediaPurgeReceipt = {
+      ...current,
+      status: "completed_shared_retained",
+      bytesFreed: 0,
+      finalizedAt,
+      lastUnlinkError: null,
+    };
+    const nextLedger = ledger.map((item, i) => (i === idx ? updated : item));
+    await writePurgeLedger(client, nextLedger, session);
     await insertAuditRow(client, {
       action: "document.permanent_purge",
       entity: "patient_document",
-      entityId: doc.id,
-      entityLabel: `${doc.title} (${preview.patientName})`,
+      entityId: current.documentId,
+      entityLabel: `${current.title} (${current.patientName})`,
       details: {
-        purgeId,
-        documentId: doc.id,
-        patientId: doc.patient_id,
-        patientNumber: preview.patientNumber,
-        kind: doc.kind,
-        mimeType: doc.mime_type,
-        bytesFreed: staged.sizeBytes,
-        dbSizeBytes: preview.dbSizeBytes,
-        storageKeyPrefix: receipt.storageKeyPrefix,
-        sha256Prefix: receipt.sha256Prefix,
-        reason,
-        idempotencyKey,
-        backupsUntouched: true,
+        purgeId: current.purgeId,
+        documentId: current.documentId,
+        patientId: current.patientId,
+        bytesFreed: 0,
+        retainedBecauseReReferenced: true,
+        sharedReferenceCount: sharedNow.totalOtherReferences,
+        reason: current.reason,
       },
       actor: session.username,
       actorRole: session.role,
     });
+    return {
+      ok: true,
+      status: "completed_shared_retained",
+      idempotentReplay: false,
+      alreadyPurged: false,
+      bytesFreed: 0,
+      originalBytesFreed: 0,
+      receipt: updated,
+      summaryAr:
+        "تم فصل السجل مع الإبقاء على الملف الفعلي على القرص لظهور مرجع مشترك آخر لنفس المحتوى (المساحة المحرّرة 0 بايت).",
+    };
+  }
+
+  // Re-check backup lease immediately before touching the physical file!
+  const backupActive = await storage.hasActiveBackupStorageLease(now.getTime());
+  if (backupActive.active) {
+    const deferred: PermanentMediaPurgeReceipt = {
+      ...current,
+      unlinkAttempts: current.unlinkAttempts + 1,
+      lastUnlinkError: "deferred_for_active_backup",
+    };
+    await writePurgeLedger(
+      client,
+      ledger.map((item, i) => (i === idx ? deferred : item)),
+      session,
+    );
+    return {
+      ok: true,
+      status: "pending_unlink",
+      idempotentReplay: false,
+      alreadyPurged: false,
+      bytesFreed: 0,
+      originalBytesFreed: 0,
+      receipt: deferred,
+      summaryAr:
+        "توجد نسخة احتياطية كاملة جارية؛ أُجِّلت إزالة الملف من القرص مؤقتًا (المساحة المحرّرة حاليًا 0 بايت) وسيُستأنف تلقائيًا فور انتهاء النسخة.",
+    };
+  }
+
+  // Strict physical unlink + ENOENT verification on disk!
+  let unlinkResult: StrictUnlinkResult;
+  try {
+    unlinkResult = await storage.unlinkFileByKeyStrict(current.storageKey);
   } catch (error) {
-    await storage.rollbackStagedRemoval(staged);
-    throw error;
+    const errMsg = error instanceof Error ? error.message.slice(0, 180) : "storage_unlink_failed";
+    const pendingFailed: PermanentMediaPurgeReceipt = {
+      ...current,
+      unlinkAttempts: current.unlinkAttempts + 1,
+      lastUnlinkError: errMsg,
+    };
+    await writePurgeLedger(
+      client,
+      ledger.map((item, i) => (i === idx ? pendingFailed : item)),
+      session,
+    );
+    await insertAuditRow(client, {
+      action: "document.permanent_purge_failed",
+      entity: "patient_document",
+      entityId: current.documentId,
+      entityLabel: `${current.title} (${current.patientName})`,
+      details: {
+        purgeId: current.purgeId,
+        documentId: current.documentId,
+        stage: "physical_unlink",
+        bytesFreed: 0,
+        unlinkAttempts: pendingFailed.unlinkAttempts,
+        error: errMsg,
+        reason: current.reason,
+      },
+      actor: session.username,
+      actorRole: session.role,
+    });
+    return {
+      ok: true,
+      status: "pending_unlink",
+      idempotentReplay: false,
+      alreadyPurged: false,
+      bytesFreed: 0,
+      originalBytesFreed: 0,
+      receipt: pendingFailed,
+      summaryAr:
+        "تعذّرت إزالة الملف الفعلي من القرص حاليًا؛ بقي الإيصال معلّقًا بمساحة محرّرة 0 بايت ويمكن استئناف إزالته تلقائيًا فور تعافي التخزين.",
+    };
+  }
+
+  // Physical removal is NOW verified (ENOENT) -> record verified bytesFreed & final immutable audit row!
+  const verifiedBytesFreed = unlinkResult.alreadyMissing
+    ? current.pendingBytesToFree
+    : unlinkResult.sizeBytes;
+  const finalizedAt = now.toISOString();
+  const completed: PermanentMediaPurgeReceipt = {
+    ...current,
+    status: "completed",
+    bytesFreed: verifiedBytesFreed,
+    finalizedAt,
+    unlinkAttempts: current.unlinkAttempts + 1,
+    lastUnlinkError: null,
+  };
+
+  await writePurgeLedger(
+    client,
+    ledger.map((item, i) => (i === idx ? completed : item)),
+    session,
+  );
+
+  await insertAuditRow(client, {
+    action: "document.permanent_purge",
+    entity: "patient_document",
+    entityId: current.documentId,
+    entityLabel: `${current.title} (${current.patientName})`,
+    details: {
+      purgeId: current.purgeId,
+      documentId: current.documentId,
+      patientId: current.patientId,
+      patientNumber: current.patientNumber,
+      kind: current.kind,
+      mimeType: current.mimeType,
+      bytesFreed: verifiedBytesFreed,
+      dbSizeBytes: current.dbSizeBytes,
+      storageKeyPrefix: current.storageKeyPrefix,
+      sha256Prefix: current.sha256Prefix,
+      verifiedRemovedFromDisk: true,
+      alreadyMissingOnResume: unlinkResult.alreadyMissing,
+      reason: current.reason,
+      idempotencyKey: current.idempotencyKey,
+      backupsUntouched: true,
+    },
+    actor: session.username,
+    actorRole: session.role,
+  });
+
+  return {
+    ok: true,
+    status: "completed",
+    idempotentReplay: false,
+    alreadyPurged: false,
+    bytesFreed: verifiedBytesFreed,
+    originalBytesFreed: verifiedBytesFreed,
+    receipt: completed,
+    summaryAr: `تم الحذف النهائي الآمن وإثبات إزالة الملف «${current.title}» (#${current.documentId}) من القرص وتحرير ${verifiedBytesFreed.toLocaleString("en-US")} بايت مع توثيق دائم في سجل التدقيق.`,
+  };
+}
+
+/**
+ * استئناف تلقائي/يدوي لأي عمليات حذف نهائي معلّقة (`pending_unlink`) بعد انقطاع خادم أو فشل تخزين أو انتهاء نسخة احتياطية.
+ */
+export async function reconcilePendingMediaPurges(
+  client: DbClient,
+  session: SessionPayload,
+  now = new Date(),
+  storage: MediaPurgeStorageAdapter = DEFAULT_MEDIA_PURGE_STORAGE,
+): Promise<ReconcilePendingPurgesResult> {
+  const ledger = await readPurgeLedger(client, false);
+  const pendingIds = ledger
+    .filter((entry) => entry.status === "pending_unlink")
+    .map((entry) => entry.purgeId);
+
+  let attempted = 0;
+  let completed = 0;
+  let retainedShared = 0;
+  let deferredForBackup = 0;
+  let failed = 0;
+  let bytesFreedNow = 0;
+
+  for (const purgeId of pendingIds) {
+    attempted += 1;
+    const outcome = await finalizePendingMediaPurge(client, session, purgeId, now, storage);
+    if (outcome.status === "completed") {
+      completed += 1;
+      bytesFreedNow += outcome.bytesFreed;
+    } else if (outcome.status === "completed_shared_retained") {
+      retainedShared += 1;
+    } else if (outcome.receipt.lastUnlinkError === "deferred_for_active_backup") {
+      deferredForBackup += 1;
+    } else {
+      failed += 1;
+    }
   }
 
   return {
-    stagedRemoval: staged,
-    result: {
-      ok: true,
-      idempotentReplay: false,
-      alreadyPurged: false,
-      bytesFreed: staged.sizeBytes,
-      originalBytesFreed: staged.sizeBytes,
-      receipt,
-      summaryAr: `تم الحذف النهائي الآمن للملف «${doc.title}» (#${doc.id}) وتحرير ${staged.sizeBytes.toLocaleString("en-US")} بايت مع توثيق دائم في سجل التدقيق.`,
-    },
+    attempted,
+    completed,
+    retainedShared,
+    deferredForBackup,
+    failed,
+    bytesFreedNow,
   };
 }
