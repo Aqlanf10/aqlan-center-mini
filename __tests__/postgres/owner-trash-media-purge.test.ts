@@ -1,14 +1,27 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openBackupTimestampFixture } from "./_backup-timestamp-fixture";
 import { hashPassword, sessionCredentialVersion, type SessionPayload } from "../../lib/auth";
-import { putFile, statFileByKey } from "../../lib/files";
+import {
+  recordDocument,
+  recordExpenseAttachment,
+  resetPoolForTesting,
+  saveSettingsAudited,
+} from "../../lib/db";
+import {
+  BackupLeaseError,
+  hasActiveBackupStorageLease,
+  putFile,
+  readFileByKey,
+  statFileByKey,
+} from "../../lib/files";
 import { fullBackupBlocks } from "../../lib/fullBackup";
 import { fullBackupDownloadDecision, makeFullBackupGrant } from "../../lib/full-backup-grant";
+import { validateLoginPhotoBytes } from "../../lib/login-photo-server";
 import { loadMigrationFiles, migrate } from "../../lib/migrations";
 import {
   DEFAULT_MEDIA_PURGE_STORAGE,
@@ -25,12 +38,17 @@ import {
 } from "../../lib/owner-trash-media-purge";
 import { parseTarBytes } from "../../lib/restore/archive";
 import { validateBackupArchive } from "../../lib/restore/validate";
+import {
+  lockStorageKeyForReferenceWrite,
+  StorageKeyMissingOnDiskError,
+} from "../../lib/storage-key-lock";
 import { withTransaction } from "../../lib/transactions";
 
 let fixture: Awaited<ReturnType<typeof openBackupTimestampFixture>>;
 let tempDocsDir: string;
 let prevDocsDir: string | undefined;
 let prevSessionSecret: string | undefined;
+let prevDatabaseUrl: string | undefined;
 
 let ownerSession: SessionPayload;
 let patientId = 0;
@@ -38,6 +56,7 @@ let orthoCaseId = 0;
 let clinicalCaseId = 0;
 let adjustmentId = 0;
 let lockedVisitId = 0;
+let expenseIdForRace = 0;
 
 async function runFullTwoStagePurge(
   input: Parameters<typeof prepareOwnerTrashedMediaPurge>[2],
@@ -106,6 +125,7 @@ async function insertSyntheticDoc(opts: {
 beforeAll(async () => {
   prevDocsDir = process.env.DOCUMENTS_DIR;
   prevSessionSecret = process.env.SESSION_SECRET;
+  prevDatabaseUrl = process.env.DATABASE_URL;
   tempDocsDir = mkdtempSync(join(tmpdir(), "aqlan-pg18-media-purge-"));
   process.env.DOCUMENTS_DIR = tempDocsDir;
   if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
@@ -115,6 +135,9 @@ beforeAll(async () => {
   fixture = await openBackupTimestampFixture({ ...process.env });
   const files = await loadMigrationFiles();
   await migrate(fixture.source, { apply: true, files });
+
+  process.env.DATABASE_URL = String(fixture.source.options.connectionString);
+  await resetPoolForTesting();
 
   const ownerHash = await hashPassword("SynOwnerPass123!");
   const { rows: [ownerRow] } = await fixture.source.query<{ id: number }>(
@@ -175,9 +198,25 @@ beforeAll(async () => {
      VALUES ($1, TRUE, 'syn-pg18-owner', NOW())`,
     [adjustmentId],
   );
+
+  const { rows: [raceShift] } = await fixture.source.query<{ id: number }>(
+    `INSERT INTO cashier_shifts(opened_by, status, closed_at, closed_by)
+     VALUES ('syn-pg18-race-cashier', 'closed', NOW(), 'syn-pg18-race-cashier')
+     RETURNING id`,
+  );
+  const { rows: [raceExpense] } = await fixture.source.query<{ id: number }>(
+    `INSERT INTO expenses(voucher_number, category, shift_id, amount_minor, currency, base_amount_minor, note, created_by)
+     VALUES ('SYN-RACE-VCH-001', 'other', $1, 2500, 'YER', 2500, 'SYN مصروف اختبار التزامن', 'syn-pg18-owner')
+     RETURNING id`,
+    [raceShift.id],
+  );
+  expenseIdForRace = raceExpense.id;
 }, 90000);
 
 afterAll(async () => {
+  await resetPoolForTesting().catch(() => {});
+  if (prevDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = prevDatabaseUrl;
   await fixture?.close();
   if (prevDocsDir === undefined) delete process.env.DOCUMENTS_DIR;
   else process.env.DOCUMENTS_DIR = prevDocsDir;
@@ -948,4 +987,654 @@ describe.sequential("PG18 Safe Permanent Media Purge (synthetic data & files onl
     );
     expect(stored.full_backup_download_grant).toMatchObject({ targetId: delegatedRow.id });
   });
+
+  it("eliminates upload-vs-purge races at a deterministic barrier before unlink across ALL reference-creating paths (patient_documents, ortho/derived TX, expense_attachments, login_photo_asset, direct fail-closed writer, reverse interleaving, and restore)", async () => {
+    const connStr = String(fixture.source.options.connectionString);
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    async function runBarrierRace(
+      trashedDoc: { id: number; stored: { key: string; sha256: string; sizeBytes: number } },
+      reason: string,
+      launchConcurrentWriter: () => Promise<unknown>,
+    ) {
+      const prev = await withTransaction(fixture.source, (c) =>
+        inspectDocumentPurgeEligibility(c, trashedDoc.id),
+      );
+      expect(prev.eligible).toBe(true);
+
+      const prepared = await withTransaction(fixture.source, (c) =>
+        prepareOwnerTrashedMediaPurge(c, ownerSession, {
+          documentId: trashedDoc.id,
+          purgeToken: prev.purgeToken,
+          reason,
+          confirmPermanentDelete: true,
+          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        }),
+      );
+      if (prepared.kind !== "pending_unlink") throw new Error("Expected pending_unlink");
+
+      let signalBarrierReached!: () => void;
+      const barrierReached = new Promise<void>((r) => {
+        signalBarrierReached = r;
+      });
+      let releaseBarrier!: () => void;
+      const barrierReleased = new Promise<void>((r) => {
+        releaseBarrier = r;
+      });
+
+      const barrierAdapter: MediaPurgeStorageAdapter = {
+        ...DEFAULT_MEDIA_PURGE_STORAGE,
+        beforeUnlinkHook: async () => {
+          signalBarrierReached();
+          await barrierReleased;
+        },
+      };
+
+      const purgeClient = new Client({ connectionString: connStr, ssl: false });
+      await purgeClient.connect();
+      try {
+        const purgePromise = (async () => {
+          await purgeClient.query("BEGIN");
+          try {
+            const res = await finalizePendingMediaPurge(
+              purgeClient as unknown as Parameters<typeof finalizePendingMediaPurge>[0],
+              ownerSession,
+              prepared.receipt.purgeId,
+              new Date(),
+              barrierAdapter,
+            );
+            await purgeClient.query("COMMIT");
+            return res;
+          } catch (err) {
+            await purgeClient.query("ROLLBACK").catch(() => {});
+            throw err;
+          }
+        })();
+
+        // Wait until purge has passed the final reference check and holds the EXCLUSIVE lock right before unlink!
+        await barrierReached;
+
+        let writerSettled = false;
+        const writerPromise = launchConcurrentWriter().finally(() => {
+          writerSettled = true;
+        });
+
+        // Prove writer is strictly serialized on the PostgreSQL storage_key advisory lock while barrier is held!
+        await delay(140);
+        expect(writerSettled).toBe(false);
+
+        // Release barrier so purge unlinks & commits, then writer acquires shared lock and re-materializes/fails closed!
+        releaseBarrier();
+        const [purgeResult, writerResult] = await Promise.all([
+          purgePromise,
+          writerPromise.then(
+            (value) => ({ ok: true as const, value }),
+            (error) => ({ ok: false as const, error }),
+          ),
+        ]);
+        expect(purgeResult.status).toBe("completed");
+        return { purgeResult, writerResult };
+      } finally {
+        await purgeClient.end().catch(() => {});
+      }
+    }
+
+    // 1. Patient document upload (`recordDocument` with `fileBytes` — covers /patients/[id]/documents & /ortho/[id]/media)
+    {
+      const bytes = Buffer.from("SYN-BARRIER-RACE-PATIENT-DOC-BYTES-001");
+      const trashed = await insertSyntheticDoc({
+        title: "SYN سباق رفع مستند مريض",
+        payload: bytes.toString("utf8"),
+        ext: "jpg",
+        removed: true,
+      });
+      const { writerResult } = await runBarrierRace(trashed, "SYN اختبار حاجز مستند المريض", async () => {
+        const stored = await putFile(bytes, "jpg");
+        return recordDocument({
+          patientId,
+          visitId: null,
+          kind: "photo",
+          title: "SYN مستند جديد أثناء الحذف",
+          mimeType: "image/jpeg",
+          sizeBytes: stored.sizeBytes,
+          sha256: stored.sha256,
+          storageKey: stored.key,
+          fileBytes: bytes,
+          note: null,
+          takenOn: null,
+          uploadedBy: ownerSession.username,
+        });
+      });
+      expect(writerResult.ok).toBe(true);
+      const diskBytes = await readFileByKey(trashed.stored.key);
+      expect(diskBytes).not.toBeNull();
+      expect(createHash("sha256").update(diskBytes!).digest("hex")).toBe(trashed.stored.sha256);
+    }
+
+    // 2. Ortho derived / adjustment photo direct TX (`lockStorageKeyForReferenceWrite` + `INSERT INTO patient_documents`)
+    {
+      const bytes = Buffer.from("SYN-BARRIER-RACE-ORTHO-DERIVED-BYTES-002");
+      const trashed = await insertSyntheticDoc({
+        title: "SYN سباق صورة تقويم مشتقة",
+        payload: bytes.toString("utf8"),
+        ext: "jpg",
+        removed: true,
+      });
+      const { writerResult } = await runBarrierRace(trashed, "SYN اختبار حاجز صورة التقويم", async () => {
+        const stored = await putFile(bytes, "jpg");
+        const orthoClient = new Client({ connectionString: connStr, ssl: false });
+        await orthoClient.connect();
+        try {
+          await orthoClient.query("BEGIN");
+          await lockStorageKeyForReferenceWrite(orthoClient, stored.key, bytes);
+          const inserted = await orthoClient.query<{ id: number }>(
+            `INSERT INTO patient_documents(
+               patient_id, ortho_case_id, kind, title, mime_type, size_bytes, sha256, storage_key, uploaded_by
+             ) VALUES ($1, $2, 'photo', 'SYN نسخة تقويم أثناء الحذف', 'image/jpeg', $3, $4, $5, $6)
+             RETURNING id`,
+            [patientId, orthoCaseId, stored.sizeBytes, stored.sha256, stored.key, ownerSession.username],
+          );
+          await orthoClient.query("COMMIT");
+          return inserted.rows[0].id;
+        } catch (err) {
+          await orthoClient.query("ROLLBACK").catch(() => {});
+          throw err;
+        } finally {
+          await orthoClient.end().catch(() => {});
+        }
+      });
+      expect(writerResult.ok).toBe(true);
+      const diskBytes = await readFileByKey(trashed.stored.key);
+      expect(diskBytes).not.toBeNull();
+      expect(createHash("sha256").update(diskBytes!).digest("hex")).toBe(trashed.stored.sha256);
+    }
+
+    // 3. Expense attachment upload (`recordExpenseAttachment` with `fileBytes`)
+    {
+      const bytes = Buffer.from("SYN-BARRIER-RACE-EXPENSE-ATTACHMENT-003");
+      const trashed = await insertSyntheticDoc({
+        title: "SYN سباق مرفق مصروف",
+        payload: bytes.toString("utf8"),
+        ext: "jpg",
+        removed: true,
+      });
+      const { writerResult } = await runBarrierRace(trashed, "SYN اختبار حاجز مرفق المصروف", async () => {
+        const stored = await putFile(bytes, "jpg");
+        return recordExpenseAttachment({
+          expenseId: expenseIdForRace,
+          title: "SYN مرفق مصروف أثناء الحذف",
+          mimeType: "image/jpeg",
+          sizeBytes: stored.sizeBytes,
+          sha256: stored.sha256,
+          storageKey: stored.key,
+          fileBytes: bytes,
+          uploadedBy: ownerSession.username,
+        });
+      });
+      expect(writerResult.ok).toBe(true);
+      const diskBytes = await readFileByKey(trashed.stored.key);
+      expect(diskBytes).not.toBeNull();
+      expect(createHash("sha256").update(diskBytes!).digest("hex")).toBe(trashed.stored.sha256);
+    }
+
+    // 4. Clinic login photo asset (`saveSettingsAudited` with `storageWriteGuard`)
+    {
+      const validPngBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const loginAsset = validateLoginPhotoBytes(validPngBytes, "image/png");
+      expect(loginAsset).not.toBeNull();
+      const storedLogin = await putFile(validPngBytes, "loginpng");
+      expect(storedLogin.key).toBe(loginAsset!.key);
+
+      // Clear any previous setting so this trashed doc is uniquely referencing the key before the race.
+      await fixture.source.query("DELETE FROM settings WHERE key = 'clinic.login_photo_asset'");
+      const { rows: [trashedLoginRow] } = await fixture.source.query<{ id: number }>(
+        `INSERT INTO patient_documents(
+           patient_id, kind, title, mime_type, size_bytes, sha256, storage_key,
+           uploaded_by, removed_at, removed_by, removed_note
+         ) VALUES ($1, 'photo', 'SYN سباق صورة الدخول', 'image/png', $2, $3, $4, $5, NOW(), $5, 'SYN سلة')
+         RETURNING id`,
+        [patientId, storedLogin.sizeBytes, storedLogin.sha256, storedLogin.key, ownerSession.username],
+      );
+
+      try {
+        const { writerResult } = await runBarrierRace(
+          { id: trashedLoginRow.id, stored: storedLogin },
+          "SYN اختبار حاجز صورة شاشة الدخول",
+          async () =>
+            saveSettingsAudited({
+              values: {
+                "clinic.login_photo_asset": JSON.stringify(loginAsset),
+                "clinic.login_photo_visible": "false",
+              },
+              actor: ownerSession.username,
+              actorRole: ownerSession.role,
+              transactionalAudit: true,
+              storageWriteGuard: {
+                storageKey: loginAsset!.key,
+                bytes: validPngBytes,
+              },
+            }),
+        );
+        expect(writerResult.ok).toBe(true);
+        const diskBytes = await readFileByKey(loginAsset!.key);
+        expect(diskBytes).not.toBeNull();
+        expect(createHash("sha256").update(diskBytes!).digest("hex")).toBe(loginAsset!.sha256);
+      } finally {
+        await fixture.source.query("DELETE FROM settings WHERE key IN ('clinic.login_photo_asset', 'clinic.login_photo_visible')");
+      }
+    }
+
+    // 5. Direct writer WITHOUT `fileBytes` -> MUST fail closed (`StorageKeyMissingOnDiskError`) with ZERO broken DB row, then safe retry succeeds!
+    {
+      const bytes = Buffer.from("SYN-BARRIER-RACE-NO-BYTES-FAIL-CLOSED-005");
+      const trashed = await insertSyntheticDoc({
+        title: "SYN سباق كاتب بدون بايتات",
+        payload: bytes.toString("utf8"),
+        ext: "jpg",
+        removed: true,
+      });
+      const countBefore = Number(
+        (await fixture.source.query("SELECT COUNT(*)::int AS c FROM patient_documents WHERE storage_key = $1", [trashed.stored.key])).rows[0].c,
+      );
+      expect(countBefore).toBe(1);
+
+      const { writerResult } = await runBarrierRace(trashed, "SYN اختبار الرفض الآمن بلا بايتات", async () =>
+        recordDocument({
+          patientId,
+          visitId: null,
+          kind: "photo",
+          title: "SYN سجل يجب رفضه دون مرجع مكسور",
+          mimeType: "image/jpeg",
+          sizeBytes: trashed.stored.sizeBytes,
+          sha256: trashed.stored.sha256,
+          storageKey: trashed.stored.key,
+          note: null,
+          takenOn: null,
+          uploadedBy: ownerSession.username,
+        }),
+      );
+      expect(writerResult.ok).toBe(false);
+      if (!writerResult.ok) {
+        expect(writerResult.error).toBeInstanceOf(StorageKeyMissingOnDiskError);
+      }
+      // ZERO broken references committed!
+      const countAfterRefusal = Number(
+        (await fixture.source.query("SELECT COUNT(*)::int AS c FROM patient_documents WHERE storage_key = $1", [trashed.stored.key])).rows[0].c,
+      );
+      expect(countAfterRefusal).toBe(0);
+
+      // Safe retry succeeds cleanly!
+      const retryStored = await putFile(bytes, "jpg");
+      const retryDoc = await recordDocument({
+        patientId,
+        visitId: null,
+        kind: "photo",
+        title: "SYN إعادة رفع آمنة بعد الرفض",
+        mimeType: "image/jpeg",
+        sizeBytes: retryStored.sizeBytes,
+        sha256: retryStored.sha256,
+        storageKey: retryStored.key,
+        fileBytes: bytes,
+        note: null,
+        takenOn: null,
+        uploadedBy: ownerSession.username,
+      });
+      expect(retryDoc.id).toBeGreaterThan(0);
+      const retryDisk = await readFileByKey(retryStored.key);
+      expect(retryDisk).not.toBeNull();
+      expect(createHash("sha256").update(retryDisk!).digest("hex")).toBe(retryStored.sha256);
+    }
+
+    // 6. Reverse interleaving: Writer acquires SHARED lock first, Purge arrives concurrently -> Purge waits, sees committed row, retains file (`completed_shared_retained`, 0 bytesFreed)!
+    {
+      const bytes = Buffer.from("SYN-REVERSE-INTERLEAVE-SHARED-LOCK-006");
+      const trashed = await insertSyntheticDoc({
+        title: "SYN تزامن عكسي الكاتب أولًا",
+        payload: bytes.toString("utf8"),
+        ext: "jpg",
+        removed: true,
+      });
+      const prev = await withTransaction(fixture.source, (c) => inspectDocumentPurgeEligibility(c, trashed.id));
+      const prepared = await withTransaction(fixture.source, (c) =>
+        prepareOwnerTrashedMediaPurge(c, ownerSession, {
+          documentId: trashed.id,
+          purgeToken: prev.purgeToken,
+          reason: "SYN اختبار التزامن العكسي",
+          confirmPermanentDelete: true,
+          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        }),
+      );
+      if (prepared.kind !== "pending_unlink") throw new Error("Expected pending_unlink");
+
+      const writerClient = new Client({ connectionString: connStr, ssl: false });
+      const purgeClient = new Client({ connectionString: connStr, ssl: false });
+      await writerClient.connect();
+      await purgeClient.connect();
+      try {
+        await writerClient.query("BEGIN");
+        await lockStorageKeyForReferenceWrite(writerClient, trashed.stored.key, bytes);
+        await writerClient.query(
+          `INSERT INTO patient_documents(patient_id, kind, title, mime_type, size_bytes, sha256, storage_key, uploaded_by)
+           VALUES ($1, 'photo', 'SYN كاتب يسبق الحذف', 'image/jpeg', $2, $3, $4, $5)`,
+          [patientId, trashed.stored.sizeBytes, trashed.stored.sha256, trashed.stored.key, ownerSession.username],
+        );
+
+        let purgeSettled = false;
+        const purgePromise = (async () => {
+          await purgeClient.query("BEGIN");
+          try {
+            const res = await finalizePendingMediaPurge(
+              purgeClient as unknown as Parameters<typeof finalizePendingMediaPurge>[0],
+              ownerSession,
+              prepared.receipt.purgeId,
+            );
+            await purgeClient.query("COMMIT");
+            return res;
+          } catch (err) {
+            await purgeClient.query("ROLLBACK").catch(() => {});
+            throw err;
+          } finally {
+            purgeSettled = true;
+          }
+        })();
+
+        await delay(140);
+        expect(purgeSettled).toBe(false);
+
+        await writerClient.query("COMMIT");
+        const purgeOutcome = await purgePromise;
+        expect(purgeOutcome.status).toBe("completed_shared_retained");
+        expect(purgeOutcome.bytesFreed).toBe(0);
+        expect(purgeOutcome.verifiedBytesFreed).toBe(0);
+        expect(purgeOutcome.receipt.pendingBytesToFree).toBe(0);
+        const diskBytes = await readFileByKey(trashed.stored.key);
+        expect(diskBytes).not.toBeNull();
+        expect(createHash("sha256").update(diskBytes!).digest("hex")).toBe(trashed.stored.sha256);
+      } finally {
+        await writerClient.end().catch(() => {});
+        await purgeClient.end().catch(() => {});
+      }
+    }
+
+    // 7. Soft-trash restore fails closed (`409 storage_file_missing`) if physical file is missing on disk!
+    {
+      const missingDoc = await insertSyntheticDoc({
+        title: "SYN اختبار فشل الاستعادة عند غياب الملف",
+        payload: "SYN-RESTORE-MISSING-DISK-007",
+        ext: "jpg",
+        removed: true,
+      });
+      try {
+        rmSync(join(tempDocsDir, missingDoc.stored.key), { force: true });
+        await expect(
+          withTransaction(fixture.source, (c) =>
+            restoreTrashedDocumentForOwner(c, ownerSession, {
+              documentId: missingDoc.id,
+              reason: "SYN محاولة استعادة ملف مفقود من القرص",
+            }),
+          ),
+        ).rejects.toMatchObject({ code: "storage_file_missing", status: 409 });
+        const { rows: [stillTrashed] } = await fixture.source.query<{ removed_at: unknown }>(
+          "SELECT removed_at FROM patient_documents WHERE id = $1",
+          [missingDoc.id],
+        );
+        expect(stillTrashed.removed_at).not.toBeNull();
+      } finally {
+        await fixture.source.query("DELETE FROM patient_documents WHERE id = $1", [missingDoc.id]);
+      }
+    }
+  }, 45000);
+
+  it("recovers cleanly from crashes before COMMIT, after COMMIT before unlink, and after unlink before Phase 3 COMMIT with exactly one final audit row and zero premature bytesFreed", async () => {
+    const payload = "SYN-ALL-CRASH-POINTS-PAYLOAD-".repeat(64);
+    const doc = await insertSyntheticDoc({
+      title: "SYN اختبار نقاط انقطاع الخادم الأربع",
+      payload,
+      ext: "jpg",
+      removed: true,
+    });
+    const prev = await withTransaction(fixture.source, (c) => inspectDocumentPurgeEligibility(c, doc.id));
+    expect(prev.eligible).toBe(true);
+    expect(prev.estimatedFileBytes).toBe(doc.stored.sizeBytes);
+    expect(prev.verifiedBytesFreed).toBe(0);
+
+    // Crash Point 1: Server aborts BEFORE Phase 1 COMMIT -> DB row, ledger, and file remain untouched!
+    await expect(
+      withTransaction(fixture.source, async (c) => {
+        await prepareOwnerTrashedMediaPurge(c, ownerSession, {
+          documentId: doc.id,
+          purgeToken: prev.purgeToken,
+          reason: "SYN محاكاة انقطاع قبل COMMIT",
+          confirmPermanentDelete: true,
+          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+          idempotencyKey: "syn-crash-all-1",
+        });
+        throw new Error("SIMULATED_CRASH_BEFORE_PHASE1_COMMIT");
+      }),
+    ).rejects.toThrow("SIMULATED_CRASH_BEFORE_PHASE1_COMMIT");
+    expect((await fixture.source.query("SELECT id FROM patient_documents WHERE id = $1", [doc.id])).rows).toHaveLength(1);
+    expect((await statFileByKey(doc.stored.key)).exists).toBe(true);
+
+    // Crash Point 2: Phase 1 COMMIT succeeds, server crashes BEFORE physical unlink!
+    const phase1 = await withTransaction(fixture.source, (c) =>
+      prepareOwnerTrashedMediaPurge(c, ownerSession, {
+        documentId: doc.id,
+        purgeToken: prev.purgeToken,
+        reason: "SYN محاكاة انقطاع بعد COMMIT وقبل unlink",
+        confirmPermanentDelete: true,
+        confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        idempotencyKey: "syn-crash-all-1",
+      }),
+    );
+    expect(phase1.kind).toBe("pending_unlink");
+    if (phase1.kind !== "pending_unlink") throw new Error("Expected pending_unlink");
+    expect(phase1.receipt.bytesFreed).toBe(0);
+    expect(phase1.receipt.verifiedBytesFreed).toBe(0);
+    expect(phase1.receipt.estimatedFileBytes).toBe(doc.stored.sizeBytes);
+
+    // Read-only view (GET path) MUST NOT touch disk or record bytesFreed!
+    const viewDuringPending = await withTransaction(fixture.source, (c) => loadOwnerTrashedMediaView(c));
+    const pendingItem = viewDuringPending.pendingUnlinkItems.find((i) => i.purgeId === phase1.receipt.purgeId);
+    expect(pendingItem).toBeDefined();
+    expect(pendingItem!.bytesFreed).toBe(0);
+    expect((await statFileByKey(doc.stored.key)).exists).toBe(true);
+    const auditsMid = await fixture.source.query(
+      "SELECT action FROM audit_log WHERE entity_id = $1 AND action = 'document.permanent_purge'",
+      [doc.id],
+    );
+    expect(auditsMid.rows).toHaveLength(0);
+
+    // Crash Point 3: Physical unlink SUCCEEDS (file is now ENOENT on disk!), then server crashes BEFORE Phase 3 COMMIT!
+    await expect(
+      withTransaction(fixture.source, async (c) => {
+        const res = await finalizePendingMediaPurge(c, ownerSession, phase1.receipt.purgeId);
+        expect(res.status).toBe("completed");
+        throw new Error("SIMULATED_CRASH_AFTER_UNLINK_BEFORE_PHASE3_COMMIT");
+      }),
+    ).rejects.toThrow("SIMULATED_CRASH_AFTER_UNLINK_BEFORE_PHASE3_COMMIT");
+
+    // Disk file is gone (ENOENT), yet DB ledger is STILL pending_unlink with 0 bytesFreed and 0 final audits!
+    expect((await statFileByKey(doc.stored.key)).exists).toBe(false);
+    const viewAfterCrash3 = await withTransaction(fixture.source, (c) => loadOwnerTrashedMediaView(c));
+    const stillPending = viewAfterCrash3.pendingUnlinkItems.find((i) => i.purgeId === phase1.receipt.purgeId);
+    expect(stillPending).toBeDefined();
+    expect(stillPending!.bytesFreed).toBe(0);
+    expect(stillPending!.verifiedBytesFreed).toBe(0);
+    expect(
+      (await fixture.source.query("SELECT id FROM audit_log WHERE entity_id = $1 AND action = 'document.permanent_purge'", [doc.id])).rows,
+    ).toHaveLength(0);
+
+    // Explicit POST reconcile resumes cleanly -> exactly ONE final audit row & verified bytesFreed!
+    const resumed = await withTransaction(fixture.source, (c) =>
+      reconcilePendingMediaPurges(c, ownerSession, new Date(), DEFAULT_MEDIA_PURGE_STORAGE, phase1.receipt.purgeId),
+    );
+    expect(resumed.attempted).toBe(1);
+    expect(resumed.completed).toBe(1);
+    expect(resumed.bytesFreedNow).toBe(doc.stored.sizeBytes);
+
+    // Replaying reconcile & purge must remain idempotent with STILL exactly ONE final audit row!
+    const replayRec = await withTransaction(fixture.source, (c) =>
+      reconcilePendingMediaPurges(c, ownerSession, new Date(), DEFAULT_MEDIA_PURGE_STORAGE, phase1.receipt.purgeId),
+    );
+    expect(replayRec.attempted).toBe(0);
+    expect(replayRec.bytesFreedNow).toBe(0);
+
+    const finalAudits = await fixture.source.query<{ details: Record<string, unknown> }>(
+      "SELECT details FROM audit_log WHERE entity_id = $1 AND action = 'document.permanent_purge'",
+      [doc.id],
+    );
+    expect(finalAudits.rows).toHaveLength(1);
+    expect(finalAudits.rows[0].details.verifiedRemovedFromDisk).toBe(true);
+    expect(finalAudits.rows[0].details.alreadyMissingOnResume).toBe(true);
+    expect(finalAudits.rows[0].details.bytesFreed).toBe(doc.stored.sizeBytes);
+  });
+
+  it("renews backup leases past initial TTL during long backups, fails closed on lease create/read failures, retries safely after recovery, and never emits manifest.json for incomplete archives", async () => {
+    const connStr = String(fixture.source.options.connectionString);
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const longDoc = await insertSyntheticDoc({
+      title: "SYN ملف لاختبار تجديد عقد النسخة الطويلة",
+      payload: "SYN-LONG-BACKUP-LEASE-RENEWAL-".repeat(80),
+      ext: "jpg",
+      removed: true,
+    });
+    const prevLong = await withTransaction(fixture.source, (c) => inspectDocumentPurgeEligibility(c, longDoc.id));
+    expect(prevLong.eligible).toBe(true);
+
+    // 1. Long-running backup with short TTL (220ms) & heartbeat (60ms) paused for 650ms (> 2.9x TTL):
+    const backupClient = new Client({ connectionString: connStr, ssl: false });
+    await backupClient.connect();
+    const chunks: Buffer[] = [];
+    const gen = fullBackupBlocks({
+      source: backupClient,
+      leaseTtlMs: 220,
+      leaseRenewIntervalMs: 60,
+    });
+    try {
+      const first = await gen.next();
+      expect(first.done).toBe(false);
+      if (first.value) chunks.push(Buffer.from(first.value));
+
+      // Wait WELL PAST the initial 220ms TTL so heartbeat renewal MUST keep the lease alive!
+      await delay(520);
+
+      const leaseDir = join(tempDocsDir, ".backup-leases");
+      const leaseFiles = readdirSync(leaseDir).filter((n) => n.endsWith(".lease.json"));
+      expect(leaseFiles.length).toBeGreaterThanOrEqual(1);
+      const leaseJson = JSON.parse(readFileSync(join(leaseDir, leaseFiles[0]), "utf8")) as {
+        renewCount: number;
+        expiresAt: number;
+      };
+      expect(leaseJson.renewCount).toBeGreaterThanOrEqual(2);
+      expect(leaseJson.expiresAt).toBeGreaterThan(Date.now());
+
+      // Purge MUST STILL be blocked past initial TTL!
+      await expect(
+        runFullTwoStagePurge({
+          documentId: longDoc.id,
+          purgeToken: prevLong.purgeToken,
+          reason: "SYN محاولة حذف أثناء نسخة احتياطية طويلة بعد انتهاء TTL الأولي",
+          confirmPermanentDelete: true,
+          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        }),
+      ).rejects.toMatchObject({ code: "backup_in_progress", status: 409 });
+
+      for await (const rest of gen) {
+        chunks.push(Buffer.from(rest));
+      }
+    } finally {
+      await gen.return(undefined).catch(() => {});
+      await backupClient.end().catch(() => {});
+    }
+
+    const parsedLong = parseTarBytes(Buffer.concat(chunks));
+    const validatedLong = validateBackupArchive(parsedLong);
+    expect(validatedLong.ok).toBe(true);
+
+    // 2. Lease read failure (chmod 0o000 on .backup-leases) -> MUST fail closed (503 backup_lease_unverifiable), then succeed on retry!
+    const leaseDir = join(tempDocsDir, ".backup-leases");
+    mkdirSync(leaseDir, { recursive: true });
+    chmodSync(leaseDir, 0o000);
+    try {
+      const status = await hasActiveBackupStorageLease();
+      expect(status.active).toBe(true);
+      expect(status.unverifiable).toBe(true);
+
+      await expect(
+        runFullTwoStagePurge({
+          documentId: longDoc.id,
+          purgeToken: prevLong.purgeToken,
+          reason: "SYN محاولة حذف مع تعذر قراءة مجلد عقود النسخ",
+          confirmPermanentDelete: true,
+          confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+        }),
+      ).rejects.toMatchObject({ code: "backup_lease_unverifiable", status: 503 });
+      expect((await statFileByKey(longDoc.stored.key)).exists).toBe(true);
+    } finally {
+      chmodSync(leaseDir, 0o755);
+    }
+
+    // Retry after lease directory recovers -> succeeds cleanly!
+    const recoveredPurge = await runFullTwoStagePurge({
+      documentId: longDoc.id,
+      purgeToken: prevLong.purgeToken,
+      reason: "SYN إعادة المحاولة بعد تعافي قراءة عقود النسخ",
+      confirmPermanentDelete: true,
+      confirmPhrase: OWNER_MEDIA_PURGE_CONFIRM_PHRASE_AR,
+    });
+    expect(recoveredPurge.status).toBe("completed");
+    expect(recoveredPurge.verifiedBytesFreed).toBe(longDoc.stored.sizeBytes);
+    expect((await statFileByKey(longDoc.stored.key)).exists).toBe(false);
+
+    // 3. Lease creation failure (unwritable .backup-leases path) -> fullBackupBlocks MUST fail closed with BackupLeaseError and emit ZERO manifest.json!
+    const blockedDocsDir = mkdtempSync(join(tmpdir(), "aqlan-pg18-blocked-lease-"));
+    try {
+      // Create a regular file at `.backup-leases` so mkdir/write lease fails deterministically even under any uid!
+      writeFileSync(join(blockedDocsDir, ".backup-leases"), "not-a-directory");
+      const failLeaseClient = new Client({ connectionString: connStr, ssl: false });
+      await failLeaseClient.connect();
+      const emittedOnLeaseFail: Buffer[] = [];
+      try {
+        await expect(
+          (async () => {
+            for await (const block of fullBackupBlocks({
+              source: failLeaseClient,
+              documentsDir: blockedDocsDir,
+            })) {
+              emittedOnLeaseFail.push(Buffer.from(block));
+            }
+          })(),
+        ).rejects.toBeInstanceOf(BackupLeaseError);
+        expect(Buffer.concat(emittedOnLeaseFail).includes(Buffer.from("manifest.json"))).toBe(false);
+      } finally {
+        await failLeaseClient.end().catch(() => {});
+      }
+    } finally {
+      rmSync(blockedDocsDir, { recursive: true, force: true });
+    }
+
+    // 4. Incomplete/missing document mid-backup -> MUST throw and NEVER emit manifest.json!
+    const incompleteClient = new Client({ connectionString: connStr, ssl: false });
+    await incompleteClient.connect();
+    const emittedIncomplete: Buffer[] = [];
+    try {
+      await expect(
+        (async () => {
+          for await (const block of fullBackupBlocks({
+            source: incompleteClient,
+            readDocument: async () => null,
+          })) {
+            emittedIncomplete.push(Buffer.from(block));
+          }
+        })(),
+      ).rejects.toThrow(/missing or corrupt/);
+      expect(Buffer.concat(emittedIncomplete).includes(Buffer.from("manifest.json"))).toBe(false);
+    } finally {
+      await incompleteClient.end().catch(() => {});
+    }
+  }, 45000);
 });

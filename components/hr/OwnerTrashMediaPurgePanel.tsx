@@ -329,8 +329,17 @@ export function OwnerTrashMediaPurgePanel({
         </button>
       </div>
 
-      {/* Active backup protection notice */}
-      {data?.backupInProgress && (
+      {/* Active backup or unverifiable lease protection notice */}
+      {data?.backupLeaseUnverifiable ? (
+        <div
+          role="alert"
+          data-testid="owner-media-backup-unverifiable"
+          className="flex min-w-0 items-center gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-[11px] font-bold text-red-900 [overflow-wrap:anywhere]"
+        >
+          <ShieldAlert className="h-4 w-4 shrink-0 text-red-700" />
+          <span>تعذّر التحقق من عقود النسخ الاحتياطية على القرص — أُوقف الحذف النهائي احترازيًا حفاظًا على سلامة النسخ حتى يتعافى التخزين.</span>
+        </div>
+      ) : data?.backupInProgress ? (
         <div
           role="status"
           data-testid="owner-media-backup-in-progress"
@@ -339,7 +348,7 @@ export function OwnerTrashMediaPurgePanel({
           <ShieldAlert className="h-4 w-4 shrink-0 text-sky-700" />
           <span>توجد نسخة احتياطية كاملة قيد التنفيذ حاليًا — الحذف النهائي موقوف مؤقتًا حتى اكتمال النسخة لضمان سلامة الأرشيف.</span>
         </div>
-      )}
+      ) : null}
 
       {/* Pending physical unlink recovery banner */}
       {(data?.pendingUnlinkItems.length ?? 0) > 0 && (
@@ -349,10 +358,10 @@ export function OwnerTrashMediaPurgePanel({
         >
           <div className="min-w-0 flex-1 space-y-0.5 [overflow-wrap:anywhere]">
             <div className="font-black">
-              ملفات معلّقة بانتظار الإزالة الفعلية من القرص ({data?.totals.pendingUnlinkCount ?? 0} ملف · {formatBytes(data?.totals.pendingUnlinkBytes ?? 0)} لم تُحتسب كمساحة محرّرة بعد)
+              ملفات معلّقة بانتظار الإزالة الفعلية من القرص ({data?.totals.pendingUnlinkCount ?? 0} ملف · التقدير المنتظر: {formatBytes(data?.totals.pendingUnlinkEstimatedBytes ?? data?.totals.pendingUnlinkBytes ?? 0)} · المحرّر فعليًا حتى الآن: 0 بايت)
             </div>
             <div className="text-[10px] text-amber-900">
-              لم تُسجَّل أي مساحة محرّرة لهذه الملفات بعد، ويستأنف النظام إزالتها تلقائيًا أو عند النقر أدناه فور توفر القرص وانتهاء النسخ الاحتياطي.
+              فتح هذه الشاشة للقراءة فقط ولا يُزيل أي ملف تلقائيًا. انقر «استئناف الإزالة الآن» لتنفيذ الإزالة الفيزيائية والتحقق من اختفاء الملف قبل احتساب أي مساحة محرّرة.
             </div>
           </div>
           <button
@@ -377,21 +386,21 @@ export function OwnerTrashMediaPurgePanel({
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-          <div className="text-[10px] font-bold text-slate-500">حجم ملفات السلة</div>
+          <div className="text-[10px] font-bold text-slate-500">الحجم التقديري في السلة (غير محرّر)</div>
           <div className="mt-0.5 text-sm font-black text-navy-950">
-            {formatBytes(data?.totals.trashedTotalBytes ?? 0)}
+            {formatBytes(data?.totals.trashedEstimatedBytes ?? data?.totals.trashedTotalBytes ?? 0)}
           </div>
         </div>
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5">
-          <div className="text-[10px] font-bold text-emerald-700">تم حذفه نهائيًا</div>
+          <div className="text-[10px] font-bold text-emerald-700">تم إثبات حذفه نهائيًا</div>
           <div className="mt-0.5 text-sm font-black text-emerald-900">
             {data?.totals.purgedCount ?? 0} ملف
           </div>
         </div>
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5">
-          <div className="text-[10px] font-bold text-emerald-700">إجمالي المساحة المحررة</div>
+          <div className="text-[10px] font-bold text-emerald-700">المساحة المحرّرة فعليًا (بعد التحقق)</div>
           <div className="mt-0.5 text-sm font-black text-emerald-900" data-testid="owner-media-total-freed">
-            {formatBytes(data?.totals.totalBytesFreed ?? 0)}
+            {formatBytes(data?.totals.verifiedBytesFreed ?? data?.totals.totalBytesFreed ?? 0)}
           </div>
         </div>
       </div>
@@ -524,7 +533,7 @@ export function OwnerTrashMediaPurgePanel({
                 }`}
                 data-testid="owner-media-reclaimable-bytes"
               >
-                <span>المساحة المتوقع تحريرها فعليًا:</span>
+                <span>التقدير المتوقع تحريره بعد التحقق (غير محرّر بعد):</span>
                 <span>{formatBytes(purgePreview.expectedReclaimableBytes)}</span>
               </div>
 

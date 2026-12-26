@@ -125,11 +125,8 @@ export async function GET(): Promise<NextResponse> {
     const auth = await authenticateVerifiedOwner();
     if (!auth.ok) return auth.response;
 
-    // Best-effort crash recovery: resume any pending_unlink items whose disk/backup blocker cleared!
-    await runVerifiedOwnerTx(auth.session, auth.fingerprint, (client, live) =>
-      reconcilePendingMediaPurges(client, live, new Date(), DEFAULT_MEDIA_PURGE_STORAGE),
-    ).catch(() => {});
-
+    // قراءة نقية بلا أي آثار جانبية على القرص أو قاعدة البيانات:
+    // لا تُنفّذ GET أي حذف فيزيائي ولا تُعدّل الإيصالات المعلّقة؛ الاستئناف يتم عبر POST صريح فقط.
     const view = await runVerifiedOwnerTx(auth.session, auth.fingerprint, (client) =>
       loadOwnerTrashedMediaView(client, new Date(), DEFAULT_MEDIA_PURGE_STORAGE),
     );
@@ -171,21 +168,38 @@ export async function POST(request: Request): Promise<NextResponse> {
     const operation = typeof body.operation === "string" ? body.operation.trim() : "";
 
     if (operation === "reconcile") {
+      const targetPurgeId =
+        typeof body.purgeId === "string" && body.purgeId.trim()
+          ? body.purgeId.trim().slice(0, 80)
+          : null;
       const reconciled = await runVerifiedOwnerTx(auth.session, auth.fingerprint, (client, live) =>
-        reconcilePendingMediaPurges(client, live, new Date(), DEFAULT_MEDIA_PURGE_STORAGE),
+        reconcilePendingMediaPurges(
+          client,
+          live,
+          new Date(),
+          DEFAULT_MEDIA_PURGE_STORAGE,
+          targetPurgeId,
+        ),
       );
-      return json({
-        ok: true,
-        ...reconciled,
-        summaryAr:
-          reconciled.completed > 0
-            ? `تم استئناف وإتمام إزالة ${reconciled.completed} ملف معلّق وتحرير ${reconciled.bytesFreedNow.toLocaleString("en-US")} بايت.`
-            : reconciled.deferredForBackup > 0
-              ? "توجد نسخة احتياطية كاملة قيد التنفيذ؛ سيُستأنف إزالة الملفات المعلّقة فور اكتمالها."
-              : reconciled.failed > 0
-                ? "لا تزال بعض الملفات المعلّقة تنتظر تعافي وحدة التخزين (المساحة المحرّرة 0 بايت)."
-                : "لا توجد ملفات معلّقة بانتظار الإزالة حاليًا.",
-      });
+      const statusCode = reconciled.unverifiableBackup > 0 ? 503 : 200;
+      return json(
+        {
+          ok: reconciled.unverifiableBackup === 0,
+          ...reconciled,
+          ...(reconciled.unverifiableBackup > 0 ? { code: "backup_lease_unverifiable" } : {}),
+          summaryAr:
+            reconciled.unverifiableBackup > 0
+              ? "تعذّر التحقق من عقود النسخ الاحتياطية على القرص؛ أُوقف استئناف الإزالة احترازيًا (المساحة المحرّرة 0 بايت). أعد المحاولة بعد التحقق من التخزين."
+              : reconciled.completed > 0
+                ? `تم استئناف وإثبات إزالة ${reconciled.completed} ملف معلّق من القرص وتحرير ${reconciled.bytesFreedNow.toLocaleString("en-US")} بايت فعليًا.`
+                : reconciled.deferredForBackup > 0
+                  ? "توجد نسخة احتياطية كاملة قيد التنفيذ؛ أُجِّل استئناف الإزالة حتى اكتمالها (المساحة المحرّرة 0 بايت)."
+                  : reconciled.failed > 0
+                    ? "لا تزال بعض الملفات المعلّقة تنتظر تعافي وحدة التخزين (المساحة المحرّرة 0 بايت)."
+                    : "لا توجد ملفات معلّقة بانتظار الإزالة حاليًا.",
+        },
+        statusCode,
+      );
     }
 
     const documentId = parsePositiveId(body.documentId);
@@ -251,7 +265,8 @@ export async function POST(request: Request): Promise<NextResponse> {
         return json(prepared.result);
       }
 
-      // Phase 2 + 3 TX: physically unlink file, verify ENOENT, and ONLY THEN record bytesFreed & final audit!
+      // Phase 2 + 3 TX: physically unlink file under exclusive storage_key lock, verify ENOENT,
+      // and ONLY THEN record verified bytesFreed & final immutable audit!
       const finalized = await runVerifiedOwnerTx(auth.session, auth.fingerprint, (client, live) =>
         finalizePendingMediaPurge(
           client,
@@ -263,15 +278,18 @@ export async function POST(request: Request): Promise<NextResponse> {
       );
 
       if (finalized.status === "pending_unlink") {
-        const statusCode =
-          finalized.receipt.lastUnlinkError === "deferred_for_active_backup" ? 202 : 503;
+        const lastErr = finalized.receipt.lastUnlinkError;
+        const statusCode = lastErr === "deferred_for_active_backup" ? 202 : 503;
+        const code =
+          lastErr === "deferred_for_active_backup"
+            ? "deferred_for_active_backup"
+            : lastErr === "backup_lease_unverifiable"
+              ? "backup_lease_unverifiable"
+              : "storage_unlink_pending_retry";
         return json(
           {
             ...finalized,
-            code:
-              finalized.receipt.lastUnlinkError === "deferred_for_active_backup"
-                ? "deferred_for_active_backup"
-                : "storage_unlink_pending_retry",
+            code,
             message: finalized.summaryAr,
           },
           statusCode,

@@ -290,6 +290,86 @@ describe("Safe permanent media purge — unit, security & contract checks", () =
     expect((await db.query("SELECT id FROM patient_documents WHERE id = $1", [doc.id])).rows).toHaveLength(1);
   });
 
+  it("keeps GET /api/owner/trash/media-purge strictly side-effect-free for pending_unlink items and only unlinks on explicit POST reconcile", async () => {
+    const payload = Buffer.from("SYN-GET-SIDE-EFFECT-FREE-TEST-PAYLOAD-999");
+    const stored = await putFile(payload, "jpg");
+    const purgeId = "syn-pending-get-test-1";
+    const receipt = {
+      purgeId,
+      status: "pending_unlink",
+      documentId: 99911,
+      patientId,
+      patientNumber: "SYN-MP-1",
+      patientName: "SYN مريض اختبار الوسائط",
+      title: "SYN ملف معلّق لا يُحذف بـ GET",
+      kind: "photo",
+      mimeType: "image/jpeg",
+      estimatedFileBytes: stored.sizeBytes,
+      bytesFreed: 0,
+      verifiedBytesFreed: 0,
+      pendingBytesToFree: stored.sizeBytes,
+      dbSizeBytes: stored.sizeBytes,
+      storageKey: stored.key,
+      sha256: stored.sha256,
+      storageKeyPrefix: stored.key.slice(0, 14),
+      sha256Prefix: stored.sha256.slice(0, 12),
+      reason: "SYN اختبار عدم وجود آثار جانبية في GET",
+      purgedAt: new Date().toISOString(),
+      finalizedAt: null,
+      purgedBy: "syn-owner",
+      idempotencyKey: "syn-idem-get-readonly",
+      unlinkAttempts: 0,
+      lastUnlinkError: "deferred_for_active_backup",
+    };
+    await db.query(
+      `INSERT INTO hr_settings (key, value, description, updated_by)
+       VALUES ('owner_media_purge_ledger_v1', $1::jsonb, 'syn-test', 'syn-owner')
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [JSON.stringify({ version: 1, items: [receipt] })],
+    );
+
+    // Calling GET twice MUST NOT delete the file or mutate the ledger!
+    for (let i = 0; i < 2; i++) {
+      const getRes = await GET();
+      expect(getRes.status).toBe(200);
+      const view = await getRes.json();
+      expect(view.pendingUnlinkItems).toHaveLength(1);
+      expect(view.pendingUnlinkItems[0].purgeId).toBe(purgeId);
+      expect(view.pendingUnlinkItems[0].bytesFreed).toBe(0);
+      expect(view.pendingUnlinkItems[0].verifiedBytesFreed).toBe(0);
+      expect(view.pendingUnlinkItems[0].estimatedFileBytes).toBe(stored.sizeBytes);
+      expect(view.totals.verifiedBytesFreed).toBe(0);
+      expect(view.totals.pendingUnlinkEstimatedBytes).toBe(stored.sizeBytes);
+      expect((await statFileByKey(stored.key)).exists).toBe(true);
+    }
+
+    const auditsBefore = await db.query(
+      "SELECT action FROM qa_audit WHERE entity_id = $1 AND action = 'document.permanent_purge'",
+      [99911],
+    );
+    expect(auditsBefore.rows).toHaveLength(0);
+
+    // Explicit authorized POST reconcile MUST now perform physical unlink & record verified bytesFreed!
+    const recRes = await postJson({ operation: "reconcile", purgeId });
+    expect(recRes.status).toBe(200);
+    const recJson = await recRes.json();
+    expect(recJson.ok).toBe(true);
+    expect(recJson.completed).toBe(1);
+    expect(recJson.bytesFreedNow).toBe(stored.sizeBytes);
+    expect((await statFileByKey(stored.key)).exists).toBe(false);
+
+    const viewAfter = await (await GET()).json();
+    expect(viewAfter.pendingUnlinkItems).toHaveLength(0);
+    expect(viewAfter.totals.verifiedBytesFreed).toBe(stored.sizeBytes);
+    expect(viewAfter.purgedHistory[0].pendingBytesToFree).toBe(0);
+
+    const auditsAfter = await db.query(
+      "SELECT action, details FROM qa_audit WHERE entity_id = $1 AND action = 'document.permanent_purge'",
+      [99911],
+    );
+    expect(auditsAfter.rows).toHaveLength(1);
+  });
+
   it("wires OwnerTrashModal media purge tab cleanly without mount-time /api/owner/trash/media-purge fetch on settings pages", () => {
     const modalSrc = readFileSync(join(process.cwd(), "components/hr/OwnerTrashModal.tsx"), "utf8");
     const panelSrc = readFileSync(join(process.cwd(), "components/hr/OwnerTrashMediaPurgePanel.tsx"), "utf8");

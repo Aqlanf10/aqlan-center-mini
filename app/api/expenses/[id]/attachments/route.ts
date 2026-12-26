@@ -130,7 +130,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const stored = await putFile(bytes, verified.extension);
     const attachment = await recordExpenseAttachment({
       expenseId, title, mimeType: verified.mimeType, sizeBytes: stored.sizeBytes,
-      sha256: stored.sha256, storageKey: stored.key, uploadedBy: session.username,
+      sha256: stored.sha256, storageKey: stored.key, fileBytes: bytes, uploadedBy: session.username,
     });
     if (!attachment) return NextResponse.json({ message: "سند الصرف غير موجود." }, { status: 404 });
     /* يُنتظر قبل الرد: سطر التدقيق جزءٌ من الفعل لا ذيلٌ بعده — من رأى «تم»
