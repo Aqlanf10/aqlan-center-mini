@@ -128,10 +128,35 @@ function handlerAudits(local: Map<string, string>, handler: string, audited: Set
 // classification. Behavioral checks below and plans-creation-entry.test.ts cover
 // refusal, preserved policy, body limits and no writer/success-audit invocation;
 // plan-creation-entry-http.test.ts covers proxy policy and unchanged DB rows.
+// Legacy Ceph retirement follows the same pinned refusal-only contract (410).
 const REFUSAL_ONLY = {
   "POST /api/plans": {
     reason: "إنشاء الخطط القديم موقوف: رفض 409 بعد الصلاحيات، بلا كتابة أو تدقيق نجاح.",
     sha256: "cd5aa5ddddd9ccb7aba89bbdb3d060c96113a7a6226e1167f67634612a23ac2e",
+  },
+  "POST /api/patients/[id]/ceph": {
+    reason: "مسار السيفالو القديم للقراءة فقط: رفض 410 بعد الصلاحيات، بلا كتابة أو تدقيق نجاح.",
+    sha256: "454c2a8c8c0aac8a703f9176483bf6e48f830fa15412f0f8449cfc61b9afb327",
+  },
+  "PATCH /api/ceph/[id]": {
+    reason: "مسار السيفالو القديم للقراءة فقط: رفض 410 بعد الصلاحيات، بلا كتابة أو تدقيق نجاح.",
+    sha256: "deb12f572e7864ac9274b3b06d56356369f81e2daf19a3c46956f7d3b68f7609",
+  },
+  "DELETE /api/ceph/[id]": {
+    reason: "مسار السيفالو القديم للقراءة فقط: رفض 410 بعد الصلاحيات، بلا كتابة أو تدقيق نجاح.",
+    sha256: "497c65d0f46030e7e7238c62397058acbbd2a8eaf9faf7d63d7f9d52c9c85b31",
+  },
+  "POST /api/ceph/[id]/complete": {
+    reason: "مسار السيفالو القديم للقراءة فقط: رفض 410 بعد الصلاحيات، بلا كتابة أو تدقيق نجاح.",
+    sha256: "231909dc2e03d197d93d5c69bb9c9a3e2948cdc98aa34ea3a7d481935e835a59",
+  },
+  "POST /api/ceph/[id]/duplicate": {
+    reason: "مسار السيفالو القديم للقراءة فقط: رفض 410 بعد الصلاحيات، بلا كتابة أو تدقيق نجاح.",
+    sha256: "6384904f074105578eb8a872366617f45c9848ab9de643dc84881a95ebc0eaef",
+  },
+  "POST /api/ceph/[id]/ai-analyze": {
+    reason: "مسار السيفالو القديم للقراءة فقط: رفض 410 بعد الصلاحيات، بلا كتابة أو تدقيق نجاح.",
+    sha256: "339e2d9340d8072b303b5835a12410f2b7c1c6a2d793554fa00e2f0828182776",
   },
 };
 const audited = auditingLibFunctions();
@@ -191,6 +216,10 @@ describe("TD-06: تغطية التدقيق لكل فعل كتابة", () => {
     for (const [key, reason] of Object.entries(AUDIT_EXEMPT)) {
       expect({ key, ok: /[؀-ۿ]/.test(reason) && reason.length > 15 }).toEqual({ key, ok: true });
     }
+  });
+  it("legacy Ceph refusal helper is pinned and cannot acquire side effects silently", () => {
+    const helper = readFileSync(join(ROOT, "lib", "legacy-ceph-retired.ts"), "utf8");
+    expect(createHash("sha256").update(helper).digest("hex")).toBe("4279fc7a8ee9b5fb024b1568d6186faf188655351784a269bb00ee4fb2b67c41");
   });
   it("تصنيف الرفض موثق ولا يغطي مسارًا مفقودًا أو كاتبًا أو مستثنى", () => {
     for (const [key, contract] of Object.entries(REFUSAL_ONLY)) {
