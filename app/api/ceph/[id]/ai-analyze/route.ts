@@ -1,29 +1,15 @@
+import { legacyCephRetired } from "@/lib/legacy-ceph-retired";
 import { NextResponse } from "next/server";
-import { AI_CHAT_RATE_LIMIT, JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
+import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
-import {
-  getCephStudy, getPatient, getSettingsSafe, updateCephDiagnosis, updateCephLandmarks,
-} from "@/lib/db";
-import {
-  computeAll, generateCephExpertDiagnosis, suggestLandmarks,
-  type LandmarkCode, type Pt,
-} from "@/lib/ceph";
-import { aiChat, getAiSettings } from "@/lib/ai";
+import { getCephStudy } from "@/lib/db";
 import { requireSession } from "@/lib/session";
 import { canAccessPatient } from "@/lib/patient-access";
-import { consumeSecurityLimit } from "@/lib/security-rate-limit";
 import { hasLiveStaffRolePermission } from "@/lib/staff-role-permissions-server";
 
 export const dynamic = "force-dynamic";
 
-/**
- * مسار الذكاء الاصطناعي السيفالومتري — تحليل واقتراح.
- *
- * القاعدة الدستورية الطبية (ZONE_B):
- * «الذكاء الاصطناعي يقترح ولا يعتمد.»
- * كل معلم يقترحه هذا المسار يحمل الوسم source: 'suggested' ولا يصير نهائيًا
- * إلا بتأكيد الطبيب واعتماده اليدوي.
- */
+/** Retired legacy analysis/AI path. Never initiate a new AI prediction or send archived images. */
 
 const denied = () =>
   NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
@@ -77,163 +63,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return forbidden();
   }
 
-  // 1) خيار اقتراح المعالم الذكي
-  if (body.action === "suggest-landmarks") {
-    const currentPoints: Partial<Record<LandmarkCode, Pt>> = {};
-    for (const lm of study.landmarks) {
-      currentPoints[lm.code] = { x: lm.x, y: lm.y };
-    }
-
-    const width = Number(body.imageWidth) > 0 ? Number(body.imageWidth) : 1600;
-    const height = Number(body.imageHeight) > 0 ? Number(body.imageHeight) : 1600;
-
-    const patient = await getPatient(study.analysis.patientId);
-    let age: number | undefined;
-    if (patient?.birthYear) {
-      const refYear = study.analysis.xrayDate
-        ? new Date(study.analysis.xrayDate).getUTCFullYear()
-        : new Date().getUTCFullYear();
-      age = Math.max(1, refYear - patient.birthYear);
-    }
-
-    const suggestedMap = suggestLandmarks(width, height, currentPoints, { age, gender: patient?.gender });
-
-    const suggestedPoints = (Object.entries(suggestedMap) as [LandmarkCode, Pt][]).map(([code, pt]) => ({
-      code,
-      x: pt.x,
-      y: pt.y,
-      // القاعدة الدستورية: المصدر دائمًا 'suggested'
-      source: "suggested" as const,
-    }));
-
-    let saved = false;
-    if (body.save && study.analysis.status === "draft") {
-      const res = await updateCephLandmarks(id, suggestedPoints, session.username);
-      saved = res.ok;
-    }
-
-    return NextResponse.json({
-      ok: true,
-      action: "suggest-landmarks",
-      landmarks: suggestedPoints,
-      saved,
-    });
+  // Keep the explicit AI permission denial even though no AI request can run.
+  if (body.useAiChat === true && !(await hasLiveStaffRolePermission(session, "canUseAiChat").catch(() => false))) {
+    return forbidden();
   }
 
-  // 2) خيار توليد التشخيص التقويمي الذكي وخطة العلاج
-  if (body.action === "generate-diagnosis") {
-    const patient = await getPatient(study.analysis.patientId);
-
-    let age: number | undefined;
-    if (patient?.birthYear) {
-      const refYear = study.analysis.xrayDate
-        ? new Date(study.analysis.xrayDate).getUTCFullYear()
-        : new Date().getUTCFullYear();
-      age = Math.max(0, refYear - patient.birthYear);
-    }
-    const gender = patient?.gender ?? undefined;
-
-    const currentPoints: Partial<Record<LandmarkCode, Pt>> = {};
-    for (const lm of study.landmarks) {
-      currentPoints[lm.code] = { x: lm.x, y: lm.y };
-    }
-
-    const results = computeAll(currentPoints, study.analysis.mmPerPixel ?? NaN);
-    const expert = generateCephExpertDiagnosis(results, { age, gender });
-
-    let aiEnhancedText: string | null = null;
-    /* (P2-11 — قرار المالك) وصف التحليل السيفالومتري نصٌّ سريري: لا يخرج إلى المزوّد
-       الخارجي إلا بتفعيل `ai.clinical_external` صراحةً — وإلا فالتشخيص من المحرك المحلي. */
-    const clinicalExternal = (await getSettingsSafe().catch(() => null))?.["ai.clinical_external"] === "true";
-    const shouldTryAi = body.useAiChat !== false && clinicalExternal;
-
-    if (shouldTryAi) {
-      const allowedAi = await hasLiveStaffRolePermission(session, "canUseAiChat").catch(() => false);
-      if (!allowedAi) {
-        if (body.useAiChat === true) {
-          return NextResponse.json(
-            { message: "ليس لديك صلاحية استخدام المساعد الذكي للتحليل الخارجي." },
-            { status: 403 },
-          );
-        }
-      } else {
-        const rate = await consumeSecurityLimit({
-          scope: "ceph-ai-analyze",
-          identifier: String(session.userId),
-          headers: request.headers,
-          maximum: AI_CHAT_RATE_LIMIT.maximum,
-          windowMinutes: AI_CHAT_RATE_LIMIT.windowMinutes,
-          failClosed: true,
-        }).catch(() => ({ allowed: false, retryAfterSeconds: 60 }));
-        if (!rate.allowed) {
-          return NextResponse.json(
-            { message: "طلبات كثيرة على التحليل الذكي. أعد المحاولة بعد قليل." },
-            { status: 429, headers: { "Retry-After": String(Math.max(1, rate.retryAfterSeconds)) } },
-          );
-        }
-        try {
-          const aiSettings = await getAiSettings();
-          if (aiSettings.enabled && aiSettings.hasKey) {
-            const clinicalContext = `التحليل السيفالومتري:
-- التصنيف الهيكلي السهمي: ${expert.sagittalSkeletal.classification} (${expert.sagittalSkeletal.descriptionAr})
-- النمط الهيكلي العمودي: ${expert.verticalSkeletal.pattern} (${expert.verticalSkeletal.growthTendencyAr})
-- القواطع والتعويض: ${expert.dentalAnalysis.descriptionAr} — ${expert.dentalAnalysis.compensationAr}
-- الأنسجة الرخوة والبروفايل: ${expert.aestheticProfile.summaryAr}
-- العمر: ${age != null ? `${age} سنة` : "غير مسجل"} | الجنس: ${gender === "male" ? "ذكر" : gender === "female" ? "أنثى" : "غير محدد"}`;
-
-            const res = await aiChat({
-              messages: [
-                {
-                  role: "system",
-                  content:
-                    "أنت استشاري تقويم أسنان وخبير سيفالومتري في مركز عقلان. قدم ملخص تشخيصي تقويمي موجز وتوصيات خطة العلاج (القلع vs اللاقلاع، أجهزة تعديل النمو، التوسيع، الزرعات العظمية، أو الجراحة). التزم باللغة العربية الطبية الاحترافية واجعل الناتج لا يتجاوز 180 كلمة.",
-                },
-                { role: "user", content: clinicalContext },
-              ],
-              maxTokens: 500,
-              temperature: 0.2,
-            }, aiSettings);
-
-            if (res.ok && res.content.trim()) {
-              aiEnhancedText = res.content.trim();
-            }
-          }
-        } catch {
-          // Fallback to pure expert engine gracefully if AI is offline
-        }
-      }
-    }
-
-    const suggestion = {
-      skeletal: expert.formatted.skeletal,
-      dental: expert.formatted.dental,
-      softTissue: expert.formatted.softTissue,
-      finalDx: expert.formatted.finalDx,
-      recommendationsText: aiEnhancedText || expert.formatted.recommendationsText,
-    };
-
-    if (body.saveToDiagnosis && study.analysis.status === "draft") {
-      await updateCephDiagnosis(
-        id,
-        {
-          skeletal: suggestion.skeletal,
-          dental: suggestion.dental,
-          softTissue: suggestion.softTissue,
-          finalDx: suggestion.finalDx,
-          note: suggestion.recommendationsText,
-        },
-        session.username,
-      );
-    }
-
-    return NextResponse.json({
-      ok: true,
-      action: "generate-diagnosis",
-      expertDiagnosis: expert,
-      aiEnhancedText,
-      suggestion,
-    });
-  }
-
-  return NextResponse.json({ message: "الإجراء action غير مدعوم." }, { status: 400 });
+  return legacyCephRetired();
 }
