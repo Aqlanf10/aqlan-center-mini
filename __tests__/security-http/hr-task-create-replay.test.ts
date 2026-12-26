@@ -127,7 +127,7 @@ async function taskFailureEvidence(page: Page, id: string) {
     try {
     const cdp = await bounded(page.context().newCDPSession(page),1500);
     cdp.on("Page.javascriptDialogOpening", event => record({ kind:"dialog", type:event.type,
-      message:event.message.replace(/[\u0000-\u001f]/g," ").slice(0,400) }));
+      message:event.message.replace(/[^\u0020-\uffff]/g," ").slice(0,400) }));
     await bounded(cdp.send("Page.enable"),1500);
     } catch (error) { record({kind:"dialog-observer-unavailable",name:error instanceof Error?error.name:"unknown"}); }
   }

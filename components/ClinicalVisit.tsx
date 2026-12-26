@@ -785,7 +785,7 @@ export function ClinicalVisit({ visitId, onSigned, autoReview = false, expectedP
     }
     return draftForLeave.current.owner !== owner || !draftForLeave.current.dirty
       || window.confirm("هناك توثيق للزيارة غير محفوظ. هل تريد تجاهله والانتقال؟");
-  }, [ownsVisit, currentOwner, owner]);
+  }, [currentOwner, owner]);
   useEffect(() => {
     onNavigationGuardChange?.(canLeave);
     return () => onNavigationGuardChange?.(null);

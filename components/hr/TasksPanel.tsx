@@ -146,7 +146,7 @@ function OwnerTaskPanel({session,pending,onPending}:{session:SessionInfo|null;pe
   const [createOpen, setCreateOpen] = useState(false);
   const owner = session ? `${session.username}\u0000${session.role}` : "";
   const live=useRef(true),listEpoch=useRef(0),detailEpoch=useRef(0);
-  useLayoutEffect(()=>{live.current=true;return ()=>{live.current=false;listEpoch.current++;detailEpoch.current++;};},[]);
+  useLayoutEffect(()=>{live.current=true;return ()=>{live.current=false;listEpoch.current += 1;detailEpoch.current += 1;};},[]);
 
   const query = useMemo(() => {
     const params = new URLSearchParams();
@@ -162,8 +162,8 @@ function OwnerTaskPanel({session,pending,onPending}:{session:SessionInfo|null;pe
   const currentQuery=useRef<typeof queryScope|null>(null);
   useLayoutEffect(()=>{
     currentQuery.current=queryScope;
-    listEpoch.current++;detailEpoch.current++;
-    return ()=>{if(currentQuery.current===queryScope)currentQuery.current=null;listEpoch.current++;detailEpoch.current++;};
+    listEpoch.current += 1;detailEpoch.current += 1;
+    return ()=>{if(currentQuery.current===queryScope)currentQuery.current=null;listEpoch.current += 1;detailEpoch.current += 1;};
   },[queryScope]);
   const payload=listRead?.scope===queryScope?listRead.value:emptyTaskList();
   const detail=detailRead?.scope===queryScope?detailRead.value:null;
@@ -195,7 +195,7 @@ function OwnerTaskPanel({session,pending,onPending}:{session:SessionInfo|null;pe
       if(!response.ok){setError("تعذّر فتح المهمة — قد تكون خاصةً لغيرك.");return;}
       setDetailRead({scope:queryScope,value:value as TaskDetail});
     }catch{if(current())setError("تعذّر فتح المهمة.");}
-  },[query,queryScope]);
+  },[queryScope]);
 
   if (!allowed) {
     return <p className="rounded-xl bg-white p-4 text-sm text-navy-700 shadow-card">المهام خارج صلاحيات دورك.</p>;
@@ -358,7 +358,7 @@ function OwnerTaskPanel({session,pending,onPending}:{session:SessionInfo|null;pe
           detail={detail}
           session={session}
           oversight={oversight}
-          onRefresh={async () => { detailEpoch.current++;setDetailRead(null); await load(); }}
+          onRefresh={async () => { detailEpoch.current += 1;setDetailRead(null); await load(); }}
           onReloadDetail={() => openDetail(detail.task.id)}
         />
       )}

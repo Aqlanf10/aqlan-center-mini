@@ -8,9 +8,8 @@
 
 import { buildReport, parseFilters, dbTodayISO } from "../reports";
 import type { ReportFilters, ReportResult, PeriodPreset, DebtMode, CurrencyFilter } from "../reports-types";
-import { formatMoney, CLINIC_BASE_CURRENCY, type Currency } from "../money";
+import { formatMoney } from "../money";
 import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable, ActionButton } from "./types";
-import { getPool, ensureSchema } from "../db";
 
 /**
  * الأداة الموحدة الشاملة لتوليد أي تقرير من النظام باللغة الطبيعية

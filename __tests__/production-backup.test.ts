@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, writeFile, writeFile as write } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile as write } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {

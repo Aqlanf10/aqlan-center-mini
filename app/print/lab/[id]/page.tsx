@@ -113,7 +113,6 @@ export default async function LabOrderPrintPage({
           {/* باركود QR ودرجة الأولوية */}
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
             {qrCodeDataUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
               <img className="print-watermark-protected" src={qrCodeDataUrl} alt={`مرجع الطلب ${order.reference}`} style={{ width: "65px", height: "65px", borderRadius: "4px" }} />
             ) : null}
             <span

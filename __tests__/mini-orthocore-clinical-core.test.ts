@@ -20,7 +20,7 @@ import {
   isSessionOfficiallyApproved,
 } from "../lib/orthocore/approvalGovernance";
 import { createDemoCases } from "../lib/orthocore/seedCases";
-import type { MeasurementAnalysis, PatientCase } from "../lib/orthocore/types";
+import type { MeasurementAnalysis } from "../lib/orthocore/types";
 
 describe("Clinical Math Rigor — Empty != 0, 3-Stage Dentition Guards & Hand-Verified References", () => {
   it("never produces fabricated numbers from empty inputs (empty is null, never 0)", () => {

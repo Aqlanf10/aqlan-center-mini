@@ -12,7 +12,7 @@ vi.stubEnv("USE_LOCAL_DB", "true");
 vi.stubEnv("NODE_ENV", "test");
 vi.stubEnv("RAILWAY_PROJECT_ID", "");
 
-const { getPool, resetPoolForTesting, ensureSchema, openShift, recordPayment, recordExpense, createInventoryMovement, voidExpense, deletePatientCascade } = await import("../lib/db");
+const { getPool, resetPoolForTesting, ensureSchema, openShift, recordPayment, recordExpense, createInventoryMovement } = await import("../lib/db");
 
 beforeAll(async () => {
   await ensureSchema();

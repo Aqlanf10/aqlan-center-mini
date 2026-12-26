@@ -3,7 +3,7 @@
 import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { useMemo, useState } from "react";
-import { COMMON_MEDICAL_RISKS, ageFromBirthYear, parseMedicalAlerts, type Patient } from "@/lib/patient";
+import { ageFromBirthYear, parseMedicalAlerts, type Patient } from "@/lib/patient";
 import { postProcedureCareText, toWhatsAppNumber, whatsAppDirectLink } from "@/lib/reminders";
 import { useClinicName, useSetting } from "@/components/SettingsProvider";
 

@@ -8,7 +8,7 @@
  * 4. حماية صارمة ضد محاولات كسر القيود (Prompt Injection Defense).
  */
 
-import type { AiToolContext, StructuredAiResponse, ToolExecutionResult } from "./ai-tools/types";
+import type { AiToolContext, StructuredAiResponse } from "./ai-tools/types";
 import { executeAiTool } from "./ai-tools/registry";
 import { clinicalCapabilityOf } from "./clinical-identity";
 import { generateDentalExpertReply } from "./dental-ai-engine";
@@ -141,7 +141,6 @@ export function extractActionDate(text: string, todayISO: string): string {
  * استخراج الوقت من النص
  */
 export function extractActionTime(text: string): string {
-  const norm = text.toLowerCase();
   const timeMatch = text.match(/(?:الساعة\s*)?(\d{1,2})(?::(\d{2}))?\s*(صباحا|صباحاً|عصرا|عصراً|مساء|مساءً|م|ص)?/i);
   if (timeMatch) {
     let hours = parseInt(timeMatch[1], 10);

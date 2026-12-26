@@ -218,7 +218,7 @@ describe("رفع المستندات — البصمة والحجم (S9 + S8)", ()
   );
   const FAKE_PNG_TEXT = Buffer.from("#!/bin/sh\nthis is not a png at all");
 
-  function multipartUpload(file: Blob, filename: string, mime: string): Promise<Response> {
+  function multipartUpload(file: Blob, filename: string): Promise<Response> {
     const form = new FormData();
     form.append("file", file, filename);
     form.append("kind", "photo");
@@ -237,7 +237,6 @@ describe("رفع المستندات — البصمة والحجم (S9 + S8)", ()
     const response = await multipartUpload(
       new Blob([FAKE_PNG_TEXT], { type: "image/png" }),
       "evil.png",
-      "image/png",
     );
     expect(response.status).toBe(400);
     const payload = (await response.json()) as { message?: string };
@@ -248,7 +247,6 @@ describe("رفع المستندات — البصمة والحجم (S9 + S8)", ()
     const response = await multipartUpload(
       new Blob([VALID_PNG], { type: "image/png" }),
       "xray.png",
-      "image/png",
     );
     expect(response.status).toBe(201);
     const document = (await response.json()) as Record<string, unknown>;
@@ -267,7 +265,6 @@ describe("رفع المستندات — البصمة والحجم (S9 + S8)", ()
     const response = await multipartUpload(
       new Blob([huge], { type: "image/png" }),
       "huge.png",
-      "image/png",
     );
     expect(response.status).toBe(413);
   });

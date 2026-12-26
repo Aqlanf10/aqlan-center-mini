@@ -24,7 +24,7 @@ export function reportCsv(columns: ReportColumn[], rows: ReportRow[], base: Curr
 }
 
 export function reportExcel(columns: ReportColumn[], rows: ReportRow[], base: Currency): string {
-  const xml = (text: string) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
+  const xml = (text: string) => text.replace(/[^\t\n\r\u0020-\uffff]/g, "")
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
   const cell = (text: string) => `<Cell><Data ss:Type="String">${xml(text)}</Data></Cell>`;

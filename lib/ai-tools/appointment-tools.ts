@@ -4,7 +4,7 @@
 
 import { listAppointmentsByDate } from "../db";
 import { getAppointmentTypeLabel } from "../schedule";
-import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable, ActionButton } from "./types";
+import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable } from "./types";
 
 /**
  * أداة جلب جدول مواعيد اليوم أو تاريخ محدد

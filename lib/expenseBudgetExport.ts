@@ -56,11 +56,7 @@ export function exportExpenseBudgetToExcel(params: ExpenseBudgetExportParams) {
   let rowsXml = "";
   categories.forEach((cat, idx) => {
     const isDeficit = cat.isOverBudget;
-    const rowBg = idx % 2 === 0 ? "#FFFFFF" : "#F8FAFC";
-    const statusBg = isDeficit ? "#FEE2E2" : "#DCFCE7";
-    const statusColor = isDeficit ? "#991B1B" : "#166534";
     const statusText = isDeficit ? "تجاوز للميزانية" : "ضمن الميزانية";
-    const varianceColor = cat.varianceMinor < 0 ? "#DC2626" : "#16A34A";
     const catVariancePercent = cat.variancePercent !== undefined
       ? cat.variancePercent
       : (cat.monthlyBudgetMinor > 0

@@ -205,7 +205,7 @@ export function sanitizeCustomHeaders(
     const name = rawName.trim().toLowerCase();
     // Fetch requires an HTTP token for the unmodified header name. Reject malformed
     // names, control bytes and non-ByteString values before network dispatch.
-    if (typeof rawValue !== "string" || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName) || /[\x00-\x08\x0a-\x1f\x7f\u0100-\uffff]/.test(rawValue)) {
+    if (typeof rawValue !== "string" || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName) || /[^\t\u0020-\u007e\u0080-\u00ff]/.test(rawValue)) {
       return { ok: false, reason: "ترويسة مخصصة غير صالحة.", headers: {} };
     }
     if (FORBIDDEN_CUSTOM_HEADERS.has(name)) {

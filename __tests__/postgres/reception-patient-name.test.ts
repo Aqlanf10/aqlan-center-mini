@@ -8,7 +8,6 @@ let client: Client;
 let owned: { name: string; oid: string; owner: string } | undefined;
 const envKeys = ["DATABASE_URL", "SKIP_SEED", "DB_POOL_MAX", "SESSION_SECRET"] as const;
 const env = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
-const raw = '{"canViewAllAppointments":false,"canViewXrays":false,"opaque":{"num":123456789012345678901234567890,"x":true}}';
 
 beforeAll(async () => {
   process.env.SESSION_SECRET = "synthetic-contact-test-secret-".repeat(3);

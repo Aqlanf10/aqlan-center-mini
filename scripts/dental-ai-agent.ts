@@ -19,7 +19,6 @@ import {
   getPool,
   getSettings,
   createPatient,
-  getPatient,
   createService,
   createPlanV2,
   recordPlanConsent,
@@ -27,7 +26,6 @@ import {
   signClinicalVisit,
   getClinicalVisit,
   createLabOrder,
-  listLabOrders,
   recordToothCondition,
   patientChart,
   createOrthoCase,
@@ -35,19 +33,15 @@ import {
   getOpenShift,
   openShift,
   patientLedger,
-  findUserByUsername,
   listParties,
   createParty,
 } from "../lib/db";
 import {
   computeAll,
-  summarize,
   suggestDiagnosis,
   type LandmarkMap,
-  REQUIRED_LANDMARKS,
-  type LandmarkCode,
 } from "../lib/ceph";
-import { toothName, ALL_TEETH, type ToothCondition } from "../lib/dental";
+import { toothName } from "../lib/dental";
 import { parseMedicalAlerts } from "../lib/patient";
 import { evaluatePrescriptionSafety } from "../lib/medication-safety";
 import {
@@ -55,7 +49,7 @@ import {
   formatPostOpWhatsAppMessage,
 } from "../lib/post-op-care";
 import { createPortalToken, readPortalToken } from "../lib/portal";
-import { isAdmin, canHandleMoney } from "../lib/roles";
+import { canHandleMoney } from "../lib/roles";
 
 // ضمان بيئة تشغيل آمنة ومستقلة إن لم تكن مربوطة بقاعدة خارجية
 if (!process.env.DATABASE_URL) {
@@ -112,7 +106,6 @@ async function runDentalAiAgent() {
   const rateSar = (settings as Record<string, string | undefined>)["exchange.SAR"] || "430";
   const rateUsd = (settings as Record<string, string | undefined>)["exchange.USD"] || "1620";
 
-  const adminUser = await findUserByUsername("admin").catch(() => null);
   const adminCanMoney = canHandleMoney("admin");
   const doctorCanMoney = canHandleMoney("doctor");
 
@@ -386,7 +379,7 @@ async function runDentalAiAgent() {
     signedBy: "admin",
   });
 
-  const clinicalVisit = await getClinicalVisit(visitId);
+  await getClinicalVisit(visitId);
 
   // التأكد من إصدار الفاتورة المرتبطة بالزيارة تلقائياً
   let autoInvoice: { id: number; total_minor: number } | null = null;

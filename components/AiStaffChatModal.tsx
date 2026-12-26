@@ -250,8 +250,6 @@ export default function AiStaffChatModal({
   onClose,
   onNavigate,
   onRefresh,
-  currentUserRole,
-  currentUserName,
 }: AiStaffChatModalProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");

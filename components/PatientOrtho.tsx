@@ -79,7 +79,7 @@ export function PatientOrtho({ patientId, pendingAssessments, context, onContext
 }) {
   const session = useSession();
   const authority = sessionScope(session);
-  const owner = useMemo(() => makeOwner(), [patientId, authority]);
+  const owner = useMemo(() => ({ patientId, authority, owner: makeOwner() }), [patientId, authority]).owner;
   useLayoutEffect(() => { owner.activate(); return () => owner.retire(); }, [owner]);
   const canLeave = useCallback(() => {
     if (!owner.active) return false;

@@ -574,7 +574,7 @@ export interface PptxSlideContext {
 }
 
 export function createPptxSlideContext(options: CasePresentationExportOptions): PptxSlideContext {
-  const { settings, lang, slides, selectedMediaIds, anonymize } = options;
+  const { settings, lang, selectedMediaIds, anonymize } = options;
   const approvedOnly = options.approvedOnly ?? true;
   const excludeInternalNotes = anonymize || options.excludeInternalNotes;
   const sourcePatient = options.patient as PatientCase;

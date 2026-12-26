@@ -207,5 +207,5 @@ export function detectLabAppointmentMismatches(
   }
 
   // ترتيب الحالات الحرجة أولاً
-  return risks.sort((a, b) => (a.riskLevel === "critical" ? -1 : 1));
+  return risks.sort((a) => (a.riskLevel === "critical" ? -1 : 1));
 }

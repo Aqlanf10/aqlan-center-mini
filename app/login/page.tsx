@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useSyncExternalStore, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Logo } from "@/components/Icon";
 import { LoginPhoto } from "@/components/LoginPhoto";
@@ -25,6 +25,42 @@ import { InstallApp } from "@/components/InstallApp";
 
 const SAVED_USERNAME_KEY = "aqlan_center_saved_username";
 
+function subscribeToConnectivity(update: () => void) {
+  window.addEventListener("online", update);
+  window.addEventListener("offline", update);
+  return () => {
+    window.removeEventListener("online", update);
+    window.removeEventListener("offline", update);
+  };
+}
+
+const subscribeOnce = () => () => {};
+function savedUsername() {
+  try { return localStorage.getItem(SAVED_USERNAME_KEY) || ""; }
+  catch { return ""; }
+}
+
+function loginError() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get("error");
+    if (err === "invalid_credentials") {
+      return "اسم المستخدم أو كلمة المرور غير صحيحة.";
+    } else if (err === "missing_fields") {
+      return "يرجى إدخال اسم المستخدم وكلمة المرور.";
+    } else if (err === "invalid_request") {
+      return "حدث خطأ في الطلب، يرجى المحاولة من جديد.";
+    } else if (err === "server_error") {
+      return "حدث خطأ في الخادم، يرجى المحاولة لاحقاً.";
+    } else if (err === "rate_limited") {
+      return "تم إيقاف المحاولات مؤقتاً لحماية الحساب، يرجى المحاولة لاحقاً.";
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const { setSession } = useSessionActions();
@@ -32,14 +68,19 @@ export default function LoginPage() {
   const doctor = useSetting("clinic.lead_doctor");
   const doctorTitle = useSetting("clinic.lead_doctor_title");
 
-  const [username, setUsername] = useState("");
+  const savedUser = useSyncExternalStore(subscribeOnce, savedUsername, () => "");
+  const [enteredUsername, setUsername] = useState<string | undefined>(undefined);
+  const username = enteredUsername ?? savedUser;
   const [password, setPassword] = useState("");
-  const [rememberUsername, setRememberUsername] = useState(false);
+  const [rememberChoice, setRememberUsername] = useState<boolean | undefined>(undefined);
+  const rememberUsername = rememberChoice ?? Boolean(savedUser);
   const [showPassword, setShowPassword] = useState(false);
   const [capsLockOn, setCapsLockOn] = useState(false);
-  const [isOffline, setIsOffline] = useState(false);
+  const isOffline = useSyncExternalStore(subscribeToConnectivity, () => !navigator.onLine, () => false);
   const [showForgotHelp, setShowForgotHelp] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const initialError = useSyncExternalStore(subscribeOnce, loginError, () => null);
+  const [formError, setError] = useState<string | null | undefined>(undefined);
+  const error = formError === undefined ? initialError : formError;
   const [busy, setBusy] = useState(false);
   const [invalidField, setInvalidField] = useState<"username" | "password" | "credentials" | null>(null);
   const helpButtonRef = useRef<HTMLButtonElement>(null);
@@ -47,51 +88,6 @@ export default function LoginPage() {
 
   const usernameInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
-
-  // 1. قراءة أخطاء الرابط + استرجاع اسم المستخدم المحفوظ + التركيز التلقائي + مراقبة الإنترنت
-  useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const err = params.get("error");
-      if (err === "invalid_credentials") {
-        setError("اسم المستخدم أو كلمة المرور غير صحيحة.");
-      } else if (err === "missing_fields") {
-        setError("يرجى إدخال اسم المستخدم وكلمة المرور.");
-      } else if (err === "invalid_request") {
-        setError("حدث خطأ في الطلب، يرجى المحاولة من جديد.");
-      } else if (err === "server_error") {
-        setError("حدث خطأ في الخادم، يرجى المحاولة لاحقاً.");
-      } else if (err === "rate_limited") {
-        setError("تم إيقاف المحاولات مؤقتاً لحماية الحساب، يرجى المحاولة لاحقاً.");
-      }
-    } catch {
-      // ignore
-    }
-
-    // Remember only an explicitly opted-in username; never passwords or session data.
-    try {
-      const savedUser = localStorage.getItem(SAVED_USERNAME_KEY);
-      if (savedUser) {
-        setUsername(savedUser);
-        setRememberUsername(true);
-      }
-    } catch {
-      // Storage can be disabled on shared/private devices.
-    }
-
-    // مستشعر حالة الاتصال بالإنترنت (Online / Offline Detector)
-    const updateOnlineStatus = () => {
-      setIsOffline(typeof navigator !== "undefined" ? !navigator.onLine : false);
-    };
-    updateOnlineStatus();
-    window.addEventListener("online", updateOnlineStatus);
-    window.addEventListener("offline", updateOnlineStatus);
-
-    return () => {
-      window.removeEventListener("online", updateOnlineStatus);
-      window.removeEventListener("offline", updateOnlineStatus);
-    };
-  }, []);
 
   // 2. فحص حالة زر Caps Lock أثناء الكتابة
   function handleKeyEvent(event: React.KeyboardEvent<HTMLInputElement>) {

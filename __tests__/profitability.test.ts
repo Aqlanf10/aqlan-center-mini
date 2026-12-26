@@ -3,7 +3,6 @@ import {
   calculateProcedureProfitability,
   calculateCaseProfitability,
   determineProfitabilityTier,
-  PROFITABILITY_TIER_META,
 } from "../lib/profitability";
 
 describe("lib/profitability (Case Profitability & Margin Inspector)", () => {

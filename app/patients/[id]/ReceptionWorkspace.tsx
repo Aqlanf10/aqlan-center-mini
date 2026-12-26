@@ -673,12 +673,18 @@ function ReceptionAccountTab({
         : money.canCancelMistakenInvoices),
   );
 
+  const [accessClosures, setAccessClosures] = useState(0);
+  const notifiedClosure = useRef(0);
+  if (open && !liveCanCollect && !collectPending) {
+    setOpen(false);
+    setAccessClosures(accessClosures + 1);
+  }
   useEffect(() => {
-    if (open && !liveCanCollect && !collectPending) {
-      setOpen(false);
+    if (accessClosures !== notifiedClosure.current) {
+      notifiedClosure.current = accessClosures;
       onCollectionAccessClosed?.("تم إغلاق نافذة التحصيل بأمان لأن صلاحية التحصيل أو ظهور وحدة المالية تغيّرت.");
     }
-  }, [open, liveCanCollect, collectPending, onCollectionAccessClosed]);
+  }, [accessClosures, onCollectionAccessClosed]);
 
   const refreshSummary = useCallback(() => {
     setOpen(false);

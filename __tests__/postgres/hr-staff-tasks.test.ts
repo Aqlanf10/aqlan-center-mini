@@ -433,7 +433,7 @@ describe("(HR-2) tasks — privacy, assignment, change log", () => {
 
   it("viewing is not managing: the assignee cannot PATCH management fields even though he can see the task (مراجعة دوت №4)", async () => {
     // مهمة مشتركة مسندة إلى ملف مرتبط بالطبيب الآخر: يراها، يعمل فيها، ولا يديرها.
-    const directory = await listStaffDirectory();
+    await listStaffDirectory();
     const linkedStaff = (await q<{ id: number }>(`SELECT id FROM hr_staff WHERE user_id = $1`, [otherDoctorId]))[0];
     if (!linkedStaff) throw new Error("الطبيب الآخر بلا ملف مرتبط للاختبار");
     const task = unwrap(await createTask({

@@ -23,7 +23,6 @@ import {
   arriveAppointment,
   getAppointment,
   transitionAppointment,
-  deleteAppointment,
   getSettings,
   createLabOrder,
   listLabNames,
@@ -41,7 +40,7 @@ import { formatMoney, type Currency, CLINIC_BASE_CURRENCY } from "../money";
 import { rateFromSettings } from "../settings";
 import { addDays, clinicDateString } from "../schedule";
 import { toWhatsAppNumber } from "../reminders";
-import { canManageInventory, isAdmin } from "../roles";
+import { canManageInventory } from "../roles";
 import type { AiToolContext, ToolExecutionResult, KpiCard, ActionButton } from "./types";
 import { containedToolRefusal } from "./contained-tools";
 
@@ -540,13 +539,11 @@ export async function addPatientMedicalAlertAction(
 
   try {
     let patientId = params.patientId;
-    let patientName = params.patientName || "";
 
     if (!patientId && params.patientName) {
       const matches = await scopedSearchPatients(params.patientName, 2, context);
       if (matches.length === 1) {
         patientId = matches[0].id;
-        patientName = matches[0].fullName;
       } else {
         return { success: false, textSummary: `لم يتم العثور بدقة على مريض باسم «${params.patientName}».` };
       }

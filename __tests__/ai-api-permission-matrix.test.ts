@@ -14,7 +14,6 @@ import { describe, expect, it } from "vitest";
  */
 
 import {
-  AI_TOOL_ALIAS_TO_CANONICAL,
   AI_TOOL_POLICIES,
   authorizeToolPolicy,
   resolveToolPolicy,

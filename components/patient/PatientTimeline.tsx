@@ -71,25 +71,28 @@ export function PatientTimeline({
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const response = await fetch(`/api/patients/${patientId}/timeline`, {
-        cache: "no-store",
-      });
+  const load = useCallback((signal?: AbortSignal) => {
+    return fetch(`/api/patients/${patientId}/timeline`, {
+      cache: "no-store", signal,
+    }).then(async response => {
       const payload = await response.json();
+      if (signal?.aborted) return;
+      setError(null);
       if (!response.ok) {
         setError(payload?.message ?? "تعذّر تحميل الخط الزمني.");
         return;
       }
       setEvents((payload.events ?? []) as TimelineEvent[]);
-    } catch {
-      setError("تعذّر الاتصال بالخادم.");
-    }
+    }).catch(() => {
+      if (!signal?.aborted) setError("تعذّر الاتصال بالخادم.");
+    });
   }, [patientId]);
 
   useEffect(() => {
-    if (open && events === null) void load();
+    if (!open || events !== null) return;
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [open, events, load]);
 
   const visible = events ? filterTimeline(events, group) : [];
@@ -99,7 +102,7 @@ export function PatientTimeline({
     <section className="rounded-2xl border border-slate-200 bg-white p-4" aria-label="الخط الزمني">
       <button
         type="button"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => { if (!open) setError(null); setOpen((value) => !value); }}
         className="flex w-full items-center justify-between gap-2 text-right"
         aria-expanded={open}
       >
@@ -133,7 +136,7 @@ export function PatientTimeline({
           {error ? (
             <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
               {error}
-              <button type="button" onClick={() => void load()} className="mr-2 underline">
+              <button type="button" onClick={() => { setError(null); void load(); }} className="mr-2 underline">
                 أعد المحاولة
               </button>
             </p>

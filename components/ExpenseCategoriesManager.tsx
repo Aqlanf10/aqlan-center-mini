@@ -1171,7 +1171,6 @@ function CreateCategoryModal({
   onCreated: () => void;
 }) {
   const [name, setName] = useState("");
-  const [key, setKey] = useState("");
   const [group, setGroup] = useState("تشغيلية ومرافق");
   const [customGroup, setCustomGroup] = useState("");
   const [accountCode, setAccountCode] = useState("5502");
@@ -1207,7 +1206,7 @@ function CreateCategoryModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          key: key.trim() || undefined,
+          key: undefined,
           name: name.trim(),
           categoryGroup: finalGroup,
           accountCode: accountCode.trim(),
@@ -1404,7 +1403,6 @@ function CreateCategoryModal({
 function EditCategoryModal({
   category,
   standardAccounts,
-  groups,
   baseCurrency,
   onClose,
   onUpdated,

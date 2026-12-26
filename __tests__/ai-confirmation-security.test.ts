@@ -153,7 +153,7 @@ describe("هجوم إعادة التشغيل (Replay) والنقر المزدو�
       RECEPTION,
     );
     const payload = verifyToolConfirmation(token)!;
-    const first = await executeAiTool("create_patient", payload.params as any, {
+    await executeAiTool("create_patient", payload.params as any, {
       ...RECEPTION,
       confirmationToken: token,
     });
@@ -291,7 +291,7 @@ describe("العبور بين المستخدمين وعدم تطابق الأد�
 
   it("رمز أداةٍ لا ينفّذ أداةً أخرى (Tool mismatch — توقيع صحيح)", async () => {
     const token = await obtainOfferToken("create_patient", { fullName: "أداة أخرى" }, RECEPTION);
-    const payload = verifyToolConfirmation(token)!;
+    expect(verifyToolConfirmation(token)).not.toBeNull();
     const result = await executeAiTool("book_appointment", { patientId: 42, date: "2026-09-09" }, {
       ...RECEPTION,
       confirmationToken: token, /* رمز create_patient مع طلب book_appointment */

@@ -266,7 +266,7 @@ describe("P-01 إضافي: التسوية بدلوها — دفعةٌ لا تُ�
       [patientBId],
     );
 
-    const { rows: [yerInvoice] } = await pool.query(
+    await pool.query(
       `INSERT INTO invoices (invoice_number, patient_id, status, total_minor, discount_minor, base_currency, created_at)
        VALUES ('P01-B-INV-YER', $1, 'open', 80000, 0, 'YER', NOW()) RETURNING id`,
       [patientBId],

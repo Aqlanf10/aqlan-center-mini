@@ -15,7 +15,7 @@ export function stripPrivacyFormattingControls(text: string): string {
 // adjacent clinical data. Token boundaries, not regex nesting guesses, determine
 // the end of each sensitive object/array (including escaped strings and nested arrays).
 export function maskStructuredIdentityValues(text: string): string {
-  if (!/^\s*[\[{]/.test(text)) return text;
+  if (!/^\s*[[{]/.test(text)) return text;
   try { JSON.parse(text); } catch { return text; }
 
   const markerForKey = (key: string): string | undefined => {
@@ -28,8 +28,8 @@ export function maskStructuredIdentityValues(text: string): string {
     if (/^(?:patient(?:full)?name|fullname|اسم(?:المريض(?:ة)?|المراجع(?:ة)?))$/u.test(normalized)) return "[اسم مريض محمي]";
     return undefined;
   };
-  const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\]:,]/g;
-  const compound = /[ \t\r\n]*:[ \t\r\n]*([\[{])/y;
+  const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}[\]:,]/g;
+  const compound = /[ \t\r\n]*:[ \t\r\n]*([[{])/y;
   const scalar = /[ \t\r\n]*:[ \t\r\n]*("(?:\\[\s\S]|[^"\\])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/y;
   const chunks: string[] = [];
   let cursor = 0;
@@ -86,7 +86,7 @@ export function deIdentifyClinicalContext(
 
   // Explicitly labelled identity document tokens can also appear in free text.
   // Preserve adjacent clinical fields and the closing quote of a JSON note.
-  cleaned = cleaned.replace(/(^|[,،;؛][ \t]*)(?:national[ \t_-]+(?:id|identity)(?:[ \t_-]+number)?|passport[ \t_-]+(?:id|number)|رقم[ \t]+(?:الهوية(?:[ \t]+الوطنية)?|البطاقة(?:[ \t]+الشخصية)?|جواز[ \t]+السفر))[ \t]*[:：=#][ \t]*[\p{L}\p{N}][\p{L}\p{N}_.\/\u2010-\u2015-]*(?=$|[ \t\r\n\u2028\u2029,،;؛"\\}\]])/gimu, "$1[وثيقة هوية محمية]");
+  cleaned = cleaned.replace(/(^|[,،;؛][ \t]*)(?:national[ \t_-]+(?:id|identity)(?:[ \t_-]+number)?|passport[ \t_-]+(?:id|number)|رقم[ \t]+(?:الهوية(?:[ \t]+الوطنية)?|البطاقة(?:[ \t]+الشخصية)?|جواز[ \t]+السفر))[ \t]*[:：=#][ \t]*[\p{L}\p{N}][\p{L}\p{N}_./\u2010-\u2015-]*(?=$|[ \t\r\n\u2028\u2029,،;؛"\\}\]])/gimu, "$1[وثيقة هوية محمية]");
 
   // Exact birth dates are identifying; retain age and clinical dates separately.
   cleaned = cleaned.replace(/("(?:date[ \t_-]*of[ \t_-]*birth|birth[ \t_-]*date|dob|تاريخ[ \t]+(?:الميلاد|الولادة))"[ \t\r\n]*:[ \t\r\n]*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=[ \t\r\n]*[,}\]])/giu, '$1"[تاريخ ميلاد محمي]"');
@@ -104,7 +104,7 @@ export function deIdentifyClinicalContext(
 
   // A delimited inline archive field can follow an unrelated clinical field.
   // Only mask an unquoted identifier token; never swallow adjacent JSON syntax.
-  cleaned = cleaned.replace(/([,،;؛][ \t]*)(?:mrn|medical[ \t_-]+record[ \t_-]+(?:id|number)|patient[ \t_-]+file[ \t_-]+(?:id|number)|رقم[ \t]+الملف(?:[ \t]+الطبي)?)[ \t]*[:：=#][ \t]*[\p{L}\p{N}][\p{L}\p{N}_.\/\u2010-\u2015-]*(?=$|[ \t\r\n\u2028\u2029,،;؛"\\}\]])/giu, "$1[معرف مريض محمي]");
+  cleaned = cleaned.replace(/([,،;؛][ \t]*)(?:mrn|medical[ \t_-]+record[ \t_-]+(?:id|number)|patient[ \t_-]+file[ \t_-]+(?:id|number)|رقم[ \t]+الملف(?:[ \t]+الطبي)?)[ \t]*[:：=#][ \t]*[\p{L}\p{N}][\p{L}\p{N}_./\u2010-\u2015-]*(?=$|[ \t\r\n\u2028\u2029,،;؛"\\}\]])/giu, "$1[معرف مريض محمي]");
 
   // Explicit plain-text phone labels can carry short extensions and non-Yemeni
   // formatted numbers. Do not consume the next clinical field or JSON keys.
@@ -166,7 +166,7 @@ export function deIdentifyClinicalContext(
 
   // 5. تقنيع أنماط الأسماء الصريحة التي تبدأ بـ "المريض فلان" أو "المريضة فلانة"
   cleaned = cleaned.replace(
-    /(?:المريض|المريضة|مريض|مريضة)\s+([^\s؟?,،.:!\[\]]+(?:\s+[^\s؟?,،.:!\[\]]+){1,3})/gi,
+    /(?:المريض|المريضة|مريض|مريضة)\s+([^\s؟?,،.:![\]]+(?:\s+[^\s؟?,،.:![\]]+){1,3})/gi,
     (match, capturedName) => {
       if (capturedName.includes("[") || capturedName.includes("]")) {
         return match;

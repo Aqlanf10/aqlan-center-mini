@@ -8,7 +8,6 @@ import {
   LAPSE_LABEL,
   LAPSE_OPTIONS,
   openPastText,
-  recallText,
   sinceText,
   type LapseWeeks,
   type OpenPastAppointment,
@@ -151,7 +150,7 @@ export default function RecallPage() {
     [load, weeks],
   );
 
-  const filterRows = (rows: RecallRow[]) => {
+  const filterRows = useCallback((rows: RecallRow[]) => {
     if (!search.trim()) return rows;
     const q = search.toLowerCase().trim();
     return rows.filter(
@@ -160,7 +159,7 @@ export default function RecallPage() {
         (r.patientPhone ?? "").includes(q) ||
         (r.note ?? "").toLowerCase().includes(q),
     );
-  };
+  }, [search]);
 
   const filteredOpenPast = useMemo(() => {
     if (!canViewAppointments) return [];
@@ -169,8 +168,8 @@ export default function RecallPage() {
     return feed.openPast.filter((row) => row.patientName.includes(term)
       || (row.patientPhone ?? "").includes(term));
   }, [feed.openPast, search, canViewAppointments]);
-  const filteredMissed = useMemo(() => canViewAppointments ? filterRows(feed.missed) : [], [feed.missed, search, canViewAppointments]);
-  const filteredLapsed = useMemo(() => canViewPatients ? filterRows(feed.lapsed) : [], [feed.lapsed, search, canViewPatients]);
+  const filteredMissed = useMemo(() => canViewAppointments ? filterRows(feed.missed) : [], [feed.missed, filterRows, canViewAppointments]);
+  const filteredLapsed = useMemo(() => canViewPatients ? filterRows(feed.lapsed) : [], [feed.lapsed, filterRows, canViewPatients]);
 
   const total = (canViewAppointments ? feed.openPast.length + feed.missed.length : 0) + (canViewPatients ? feed.lapsed.length : 0);
   const displayedError = mutationError ?? error;

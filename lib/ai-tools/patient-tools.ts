@@ -10,7 +10,6 @@ import {
   patientLedger,
   openingMinorsOf,
   listPatientPlans,
-  listAppointmentsByDate,
   type PatientSummary,
 } from "../db";
 import { canAccessPatient } from "../patient-access";

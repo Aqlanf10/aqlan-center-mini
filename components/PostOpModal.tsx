@@ -6,7 +6,6 @@ import {
   Send,
   Printer,
   X,
-  AlertTriangle,
   Clock,
   Utensils,
   Sparkles,

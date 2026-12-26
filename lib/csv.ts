@@ -45,7 +45,7 @@ export function csvRow(cells: unknown[]): string {
  */
 export function csvFile(headers: string[], rows: unknown[][]): string {
   const lines = [csvRow(headers), ...rows.map(csvRow)];
-  return `﻿${lines.join("\r\n")}\r\n`;
+  return `\uFEFF${lines.join("\r\n")}\r\n`;
 }
 
 /** اسم ملف آمن: بلا مسافات ولا حروف تكسر رأس التنزيل. */

@@ -40,11 +40,20 @@ export function InvoiceTemplatePicker({ patientId, authorityKey, services, docto
     lifetime.current = { owner, active: true, ready: false, catalog: null, dialog: null, draft: null, inputs: null };
     return () => { if (lifetime.current.owner === owner) lifetime.current.active = false; };
   }, [owner]);
-  useLayoutEffect(() => { lifetime.current.dialog = null; setToothDialog(null); }, [owner, draft, read, disabled]);
+  if (toothDialog && (disabled || toothDialog.owner !== owner || toothDialog.draft !== draft || toothDialog.catalog !== read)) {
+    setToothDialog(null);
+  }
+  useLayoutEffect(() => { lifetime.current.dialog = null; }, [owner, draft, read, disabled]);
   useLayoutEffect(() => { lifetime.current.draft = draft; lifetime.current.inputs = { services, doctors, disabled, allowManual, evidence }; }, [owner, draft, services, doctors, disabled, allowManual, evidence]);
+  const [catalogRequest, setCatalogRequest] = useState({ owner, retry, onCatalogReady });
+  if (catalogRequest.owner !== owner || catalogRequest.retry !== retry || catalogRequest.onCatalogReady !== onCatalogReady) {
+    setCatalogRequest({ owner, retry, onCatalogReady });
+    setError(false);
+    setRead(null);
+  }
   useEffect(() => {
     const controller = new AbortController();
-    lifetime.current.ready = false; lifetime.current.catalog = null; onCatalogReady(false); setError(false); setRead(null);
+    lifetime.current.ready = false; lifetime.current.catalog = null; onCatalogReady(false);
     void fetch("/api/plan-templates", { cache: "no-store", signal: controller.signal }).then(async response => {
       const payload: unknown = await response.json().catch(() => null);
       if (lifetime.current.owner !== owner || !lifetime.current.active || controller.signal.aborted) return;

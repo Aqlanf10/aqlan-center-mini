@@ -4,7 +4,6 @@ import PatientFilePage from "../app/patients/[id]/page";
 import { PatientLedger } from "../components/PatientLedger";
 import { PatientCases } from "../components/PatientCases";
 import { PatientEndo } from "../components/PatientEndo";
-import { PatientOrtho } from "../components/PatientOrtho";
 import { PatientCockpit } from "../components/patient/PatientCockpit";
 import { VitalsModal } from "../components/VitalsModal";
 import { HistoricalClinicalNote } from "../components/HistoricalClinicalNote";

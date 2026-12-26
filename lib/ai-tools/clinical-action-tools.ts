@@ -11,7 +11,7 @@
 import { getPatient, searchPatients, getSettings } from "../db";
 import { canAccessPatient } from "../patient-access";
 import { evaluatePrescriptionSafety, type DrugInput } from "../medication-safety";
-import { POST_OP_TEMPLATES, type PostOpTemplate, detectPostOpTemplateFromText } from "../post-op-care";
+import { type PostOpTemplate, detectPostOpTemplateFromText } from "../post-op-care";
 import { CATEGORY_LABEL } from "../services-catalog";
 import { formatMoney, type Currency, CLINIC_BASE_CURRENCY } from "../money";
 import type { SettingsMap } from "../settings";

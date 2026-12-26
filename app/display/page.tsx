@@ -275,7 +275,6 @@ export default function DisplayScreen() {
         <div className="flex shrink-0 items-center gap-3">
           {checkinQr ? (
             <div className="hidden md:flex items-center gap-2.5 rounded-2xl border border-white/15 bg-white/10 px-3 py-1.5 backdrop-blur-xs">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={checkinQr} alt="QR Code" className="h-10 w-10 rounded-lg bg-white p-0.5 shadow-xs" />
               <div className="text-right">
                 <p className="text-xs font-black text-white">تسجيل الوصول الذاتي</p>

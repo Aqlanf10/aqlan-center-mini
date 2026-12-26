@@ -3,10 +3,10 @@
  */
 
 import { listParties, getPool, CLINIC_TIME_ZONE } from "../db";
-import { formatMoney, CLINIC_BASE_CURRENCY } from "../money";
+import { CLINIC_BASE_CURRENCY } from "../money";
 import { CATEGORY_LABEL } from "../services-catalog";
 import { displayBasePrice, loadAiPriceList, STARTER_CATALOG_NOTE } from "./price-list";
-import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable, ActionButton } from "./types";
+import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable } from "./types";
 
 /**
  * أداة جلب قائمة الأطباء في المركز

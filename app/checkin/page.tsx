@@ -56,8 +56,6 @@ export default function CheckinPage() {
   const [selectedConditions, setSelectedConditions] = useState<string[]>([]);
   const [allergies, setAllergies] = useState("");
   const [medications, setMedications] = useState("");
-  const [emergencyName, setEmergencyName] = useState("");
-  const [emergencyPhone, setEmergencyPhone] = useState("");
   const [smoker, setSmoker] = useState(false);
   const [khat, setKhat] = useState(false);
 
@@ -169,8 +167,8 @@ export default function CheckinPage() {
       conditions: selectedConditions,
       allergies: allergies.trim() || null,
       medications: medications.trim() || null,
-      emergencyName: emergencyName.trim() || null,
-      emergencyPhone: emergencyPhone.trim() || null,
+      emergencyName: null,
+      emergencyPhone: null,
       habits: { smoking: smoker, khat },
       signatureDataUrl,
     };

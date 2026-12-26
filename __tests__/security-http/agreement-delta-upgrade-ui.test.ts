@@ -217,7 +217,6 @@ it("real browser refreshes a payment-stale preview ONLY after same-key committed
  const [cookieName,...cookieParts]=h.sessions.admin.cookie.split("=");
  await context.addCookies([{name:cookieName,value:cookieParts.join("="),url:baseUrl}]);
  const page=await context.newPage();
- const editor=`/api/plans/${f.planId}/agreement-amendment`;
  try{
   await page.goto(`${baseUrl}/patients/${f.patientId}?tab=plans`,{waitUntil:"domcontentloaded"});
   await page.getByRole("button",{name:"ترقية خدمة الاتفاق بفرق مؤرخ"}).click();

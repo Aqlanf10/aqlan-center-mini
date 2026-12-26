@@ -31,9 +31,7 @@ interface CommissionsProfitabilityTabProps {
 
 export function CommissionsProfitabilityTab({
   rows,
-  baseCurrency,
   isPersonalOnly,
-  isAdmin,
   onOpenProfitability,
   onDateRangeChange,
   loading,

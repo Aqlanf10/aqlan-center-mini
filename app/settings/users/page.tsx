@@ -8,8 +8,7 @@ import { OwnerTrashModal } from "@/components/hr/OwnerTrashModal";
 import { OwnerRecordActionMenu } from "@/components/owner/OwnerRecordActionMenu";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notifyStaffAccessUpdated } from "@/lib/staff-access-sync";
-import { ROLES, ROLE_HINT, ROLE_LABEL, type Role } from "@/lib/roles";
-import { friendlyDateLong } from "@/lib/reminders";
+import { ROLES, ROLE_LABEL, type Role } from "@/lib/roles";
 import {
   type DoctorPermissions,
   type DoctorCommissionConfig,

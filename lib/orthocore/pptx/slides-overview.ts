@@ -183,7 +183,6 @@ export function renderInterviewSlide(ctx: PptxSlideContext): void {
     patientNameDisplay,
     ageStr,
     sexStr,
-    stageLabel,
     tc,
     trRow,
     addHeaderFooter,
