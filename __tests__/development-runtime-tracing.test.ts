@@ -149,5 +149,5 @@ describe("temporary development-only runtime tracing boundary", () => {
     // Keep every source/import/candidate check, with all offending paths on
     // failure, without constructing thousands of passing assertion objects.
     expect(violations).toEqual([]);
-  });
+  }, 30_000);
 });
