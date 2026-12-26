@@ -38,35 +38,35 @@ import { PATIENT_STATUS_LABEL } from "./reports-types";
 
 import type {
   ExpenseEntry, MovementInvoice, PatientMovement, PlanIntelligenceRow, ReportContext, ReportVisit,
-} from "./reports/types";
+} from "./report-domains/types";
 import {
   ReportInputError, allocateLineNet, balancesByCurrencyAt, clinicTodayISO,
   comparisonRange, emptyCurrencyRecord, num, splitByWeights, visitsInRange,
-} from "./reports/shared";
+} from "./report-domains/shared";
 import {
   chairFlowReport, commissionDetailCenterReport, internalReferralsReport,
   validateDisbursementDays, validateReportMonthRange,
-} from "./reports/filters-and-workflow";
+} from "./report-domains/filters-and-workflow";
 import {
   agingReport, annualReport, collectionsReport, dailyReport, debtReport,
   monthlyReport, servicesReport,
-} from "./reports/financial";
+} from "./report-domains/financial";
 import {
   doctorCommissionStatementReport, doctorReport, specialtyReport,
-} from "./reports/specialty-and-doctors";
+} from "./report-domains/specialty-and-doctors";
 import {
   orthoDuplicateAdjustmentsReport, planDoubleBillingReport, preSystemReceiptsReport,
-} from "./reports/audits";
+} from "./report-domains/audits";
 import {
   appointmentsReport, inventoryReport, labReport, patientStatementReport,
   patientsReport, recallReport, suppliersReport, treatmentPlansReport, visitsReport,
-} from "./reports/operations";
+} from "./report-domains/operations";
 import {
   appointmentPerformanceReport, chairUtilizationReport, labIntelligenceReport,
   newPatientIntelligenceReport, planIntelligenceReport, practiceOverviewReport,
   practiceTrendsReport, providerUtilizationReport, recallIntelligenceReport,
   unscheduledTreatmentReport,
-} from "./reports/intelligence";
+} from "./report-domains/intelligence";
 
 // ─── إعادة تصدير الواجهة العامة كاملةً دون أي تغيير ───────────────────────────
 
@@ -74,7 +74,7 @@ export type {
   AppointmentOutcome,
   CurrencyAwareMovement,
   ReportVisit,
-} from "./reports/types";
+} from "./report-domains/types";
 export {
   ReportInputError,
   appointmentOutcome,
@@ -87,17 +87,17 @@ export {
   oldestUnpaid,
   oldestUnpaidByCurrency,
   resolvePeriod,
-} from "./reports/shared";
+} from "./report-domains/shared";
 export {
   commissionStatementHref,
   parseFilters,
   reportOptions,
   validateAnnualReportRange,
   validateCustomReportRange,
-} from "./reports/filters-and-workflow";
-export { collectionsReport } from "./reports/financial";
-export { PRE_SYSTEM_NOTE_PATTERN } from "./reports/audits";
-export { patientStatementReport } from "./reports/operations";
+} from "./report-domains/filters-and-workflow";
+export { collectionsReport } from "./report-domains/financial";
+export { PRE_SYSTEM_NOTE_PATTERN } from "./report-domains/audits";
+export { patientStatementReport } from "./report-domains/operations";
 
 // ─── تحميل حركات المرضى (الأساس لكل تقارير المديونية) ────────────────────────
 

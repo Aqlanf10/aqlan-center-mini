@@ -193,15 +193,15 @@ import {
 
 
 // Domain module imports (extracted from lib/db.ts)
-import { type CephAnalysisRow, type CephLandmarkRow, type CephDiagnosisRow, type CephAnalysisReadRow, mapCephAnalysis, type CephAnalysisDbRow } from "./db/ceph-analyses";
-import { type CommissionDetailCollector, resolveLegacyServiceRatesInPolicies, loadCaseOverrideRows, attributeInventoryMaterials, unmetPlanItemRequirements } from "./db/commission-overrides";
-import { setPatientOpeningBalanceInTx, type OpeningBalance, getPatientOpeningBalances, openingBalanceAmounts, openingMinorsOf, ledgerBalancesByCurrency } from "./db/dental-and-opening-balances";
-import { type CommissionChangeContext, SYSTEM_COMMISSION_CONTEXT, withDoctorCommissionChange, loadCommissionPolicyTimelines, commissionPolicyResolver, currentCommissionPercent } from "./db/doctor-commission-policies";
-import { type PatientDocument, type DocumentRow, DOCUMENT_COLUMNS, toDocument } from "./db/documents-radiology";
-import { inventoryAlerts, INVENTORY_BALANCE_SELECT, AUTO_MATERIAL_REASON_PREFIX } from "./db/inventory";
-import { payableAmountSql, settledOnPayableSql, payableSettledTotalSql } from "./db/payable-sql";
-import { partyDueByCurrency } from "./db/payables-and-party-opening";
-import { seedAppointmentServicesOnPool } from "./db/scheduling-catalog";
+import { type CephAnalysisRow, type CephLandmarkRow, type CephDiagnosisRow, type CephAnalysisReadRow, mapCephAnalysis, type CephAnalysisDbRow } from "./db-domains/ceph-analyses";
+import { type CommissionDetailCollector, resolveLegacyServiceRatesInPolicies, loadCaseOverrideRows, attributeInventoryMaterials, unmetPlanItemRequirements } from "./db-domains/commission-overrides";
+import { setPatientOpeningBalanceInTx, type OpeningBalance, getPatientOpeningBalances, openingBalanceAmounts, openingMinorsOf, ledgerBalancesByCurrency } from "./db-domains/dental-and-opening-balances";
+import { type CommissionChangeContext, SYSTEM_COMMISSION_CONTEXT, withDoctorCommissionChange, loadCommissionPolicyTimelines, commissionPolicyResolver, currentCommissionPercent } from "./db-domains/doctor-commission-policies";
+import { type PatientDocument, type DocumentRow, DOCUMENT_COLUMNS, toDocument } from "./db-domains/documents-radiology";
+import { inventoryAlerts, INVENTORY_BALANCE_SELECT, AUTO_MATERIAL_REASON_PREFIX } from "./db-domains/inventory";
+import { payableAmountSql, settledOnPayableSql, payableSettledTotalSql } from "./db-domains/payable-sql";
+import { partyDueByCurrency } from "./db-domains/payables-and-party-opening";
+import { seedAppointmentServicesOnPool } from "./db-domains/scheduling-catalog";
 import { describeAudit, sanitizeDetails, type AuditAction, type AuditEntry } from "./audit";
 import { portalPhoneFingerprint } from "./portal";
 import { isValidTooth, normalizeSurfaces } from "./dental";
@@ -8047,7 +8047,7 @@ export async function listLabNames(): Promise<{ labName: string; labPhone: strin
   return rows.map((row) => ({ labName: row.lab_name, labPhone: row.lab_phone }));
 }
 
-// Extracted to lib/db/recall.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/recall.ts (re-exported at bottom of lib/db.ts)
 // ─── الإعدادات ───────────────────────────────────────────────────────────────
 
 import {
@@ -8456,7 +8456,7 @@ export async function listSettingHistory(filter: {
   });
 }
 
-// Extracted to lib/db/announcements.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/announcements.ts (re-exported at bottom of lib/db.ts)
 // ─── المالية ─────────────────────────────────────────────────────────────────
 
 import { planInvoiceRevision, planInvoiceCorrection, type CorrectionLineInput } from "./invoice-correction";
@@ -11011,8 +11011,8 @@ export const toParty = (row: PartyRow): Party => ({
 export const PARTY_COLUMNS = `id, name, kind, phone, whatsapp, address, contact_person, currency, delivery_days,
                        note, commission_percent, is_active`;
 
-// Extracted to lib/db/doctor-commission-policies.ts (re-exported at bottom of lib/db.ts)
-// Extracted to lib/db/laboratories.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/doctor-commission-policies.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/laboratories.ts (re-exported at bottom of lib/db.ts)
 // ─── بنود المصروفات التشغيلية والموازنات التقديرية ────────────────────────────
 
 export interface ExpenseCategoryDTO {
@@ -11598,7 +11598,7 @@ export async function listPartyExpenses(partyId: number): Promise<(Expense & { a
   return rows.map((row) => ({ ...toExpense(row), allocatedPaidMinor: toMinor(row.allocated_paid_minor), payableExists: row.payable_exists }));
 }
 
-// Extracted to lib/db/payable-sql.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/payable-sql.ts (re-exported at bottom of lib/db.ts)
 /** أسعار الإعدادات لحظة الدفع — كل عملة إلى الأساس. */
 export function ratesFromSettings(settings: SettingsMap): RateMap {
   const rates: RateMap = {};
@@ -13641,7 +13641,7 @@ export async function financeSummary(from: string, to: string): Promise<FinanceS
   };
 }
 
-// Extracted to lib/db/payables-and-party-opening.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/payables-and-party-opening.ts (re-exported at bottom of lib/db.ts)
 // ─── المستخدمون ──────────────────────────────────────────────────────────────
 
 export interface StaffAccount {
@@ -14900,7 +14900,7 @@ export async function isPeriodLocked(date: string): Promise<boolean> {
   return date < lockedBefore;
 }
 
-// Extracted to lib/db/full-backup-fx.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/full-backup-fx.ts (re-exported at bottom of lib/db.ts)
 // ─── (MSG-1) قنوات المراسلة وسجل الرسائل ──────────────────────────────────────
 
 export interface MessagingChannelView {
@@ -17843,7 +17843,7 @@ export async function addVisitAddendum(input: {
   return (rowCount ?? 0) > 0;
 }
 
-// Extracted to lib/db/dental-and-opening-balances.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/dental-and-opening-balances.ts (re-exported at bottom of lib/db.ts)
 // ─── خطط العلاج والأقساط ─────────────────────────────────────────────────────
 
 import {
@@ -20303,7 +20303,7 @@ export async function patientTimeline(
   return sortTimeline(events).slice(0, cap);
 }
 
-// Extracted to lib/db/documents-radiology.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/documents-radiology.ts (re-exported at bottom of lib/db.ts)
 // ─── التقويم ─────────────────────────────────────────────────────────────────
 
 import {
@@ -21279,8 +21279,8 @@ export async function recordPatientDiagnosis(input: {
   }
 }
 
-// Extracted to lib/db/ceph-analyses.ts (re-exported at bottom of lib/db.ts)
-// Extracted to lib/db/prescriptions.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/ceph-analyses.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/prescriptions.ts (re-exported at bottom of lib/db.ts)
 // ─── مواعيد بطاقة المريض (من مستودع الوكيل الآخر) ────────────────────────────
 
 /**
@@ -21777,10 +21777,10 @@ export async function getCephStampedValues(
   return rows;
 }
 
-// Extracted to lib/db/inventory.ts (re-exported at bottom of lib/db.ts)
-// Extracted to lib/db/patient-portal.ts (re-exported at bottom of lib/db.ts)
-// Extracted to lib/db/messaging.ts (re-exported at bottom of lib/db.ts)
-// Extracted to lib/db/scheduling-catalog.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/inventory.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/patient-portal.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/messaging.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/scheduling-catalog.ts (re-exported at bottom of lib/db.ts)
 // ─── (P3-8) الإحالات الصادرة ─────────────────────────────────────────────────
 
 interface ReferralRow {
@@ -21917,8 +21917,8 @@ export async function closeReferral(input: {
   return { ok: true, referral: referral! };
 }
 
-// Extracted to lib/db/clinic-reset.ts (re-exported at bottom of lib/db.ts)
-// Extracted to lib/db/medical-history.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/clinic-reset.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/medical-history.ts (re-exported at bottom of lib/db.ts)
 // ─── (CASE-MODEL-1) الحالات التخصصية وقائمة المشاكل وترتيب بنود الخطة ─────────────────────
 
 import {
@@ -22500,7 +22500,7 @@ export async function removePlanItemDependency(input: {
   }
 }
 
-// Extracted to lib/db/commission-overrides.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/commission-overrides.ts (re-exported at bottom of lib/db.ts)
 // ─── (REF-1) الإحالة الداخلية ───────────────────────────────────────────────────────────
 
 import {
@@ -23779,25 +23779,25 @@ async function referralResumeAlerts(
     }));
 }
 
-// Extracted to lib/db/families-guarantors.ts (re-exported at bottom of lib/db.ts)
+// Extracted to lib/db-domains/families-guarantors.ts (re-exported at bottom of lib/db.ts)
 
 // ─── Re-exported Domain Modules (extracted from lib/db.ts) ──────────────────
-export * from "./db/recall";
-export * from "./db/announcements";
-export * from "./db/doctor-commission-policies";
-export * from "./db/laboratories";
-export * from "./db/payable-sql";
-export * from "./db/payables-and-party-opening";
-export * from "./db/full-backup-fx";
-export * from "./db/dental-and-opening-balances";
-export * from "./db/documents-radiology";
-export * from "./db/ceph-analyses";
-export * from "./db/prescriptions";
-export * from "./db/inventory";
-export * from "./db/patient-portal";
-export * from "./db/messaging";
-export * from "./db/scheduling-catalog";
-export * from "./db/clinic-reset";
-export * from "./db/medical-history";
-export * from "./db/commission-overrides";
-export * from "./db/families-guarantors";
+export * from "./db-domains/recall";
+export * from "./db-domains/announcements";
+export * from "./db-domains/doctor-commission-policies";
+export * from "./db-domains/laboratories";
+export * from "./db-domains/payable-sql";
+export * from "./db-domains/payables-and-party-opening";
+export * from "./db-domains/full-backup-fx";
+export * from "./db-domains/dental-and-opening-balances";
+export * from "./db-domains/documents-radiology";
+export * from "./db-domains/ceph-analyses";
+export * from "./db-domains/prescriptions";
+export * from "./db-domains/inventory";
+export * from "./db-domains/patient-portal";
+export * from "./db-domains/messaging";
+export * from "./db-domains/scheduling-catalog";
+export * from "./db-domains/clinic-reset";
+export * from "./db-domains/medical-history";
+export * from "./db-domains/commission-overrides";
+export * from "./db-domains/families-guarantors";
