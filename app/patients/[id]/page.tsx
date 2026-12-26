@@ -240,10 +240,22 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
   const tab = location.tab;
   const treatmentSubTab = location.sub;
   const orthoQuery = typeof window === "undefined" ? null : new URLSearchParams(window.location.search);
+  const isVerifiedOwner = admin && session?.isOwner === true;
+  const hasPerm = (key: string) => isVerifiedOwner || session?.effectivePermissions?.[key] !== false;
   const clinicalRole = canShowPrescriptionHistory(session?.role);
-  const canViewPrescriptionHistory = clinicalRole && session?.effectivePermissions?.canViewPrescriptions !== false;
-  const canWritePrescriptions = clinicalRole && session?.effectivePermissions?.canWritePrescriptions !== false;
-  const canDocumentClinical = clinicalRole && session?.effectivePermissions?.canDocumentClinicalVisit !== false;
+  const canViewPrescriptionHistory = clinicalRole && hasPerm("canViewPrescriptions");
+  const canWritePrescriptions = clinicalRole && hasPerm("canWritePrescriptions");
+  const canDocumentClinical = clinicalRole && hasPerm("canDocumentClinicalVisit");
+  const canCreateVisits = hasPerm("canCreateVisits");
+  const canCollectPayments = hasPerm("canCollectPayments");
+  const canCreateAppointments = hasPerm("canCreateAppointments");
+  const canEditPatient = hasPerm("canEditPatient");
+  const canDeletePatient = admin && hasPerm("canDeletePatient");
+  const canUseMessages = hasPerm("canUseMessages");
+  const canViewProfitability = hasPerm("canViewInventory");
+  const canViewPatientDossier = (admin || session?.role === "doctor") && hasPerm("canViewPatients");
+  const canEditPatientVitals = (admin || session?.role === "doctor") && hasPerm("canEditPatient");
+  const canViewPatientStatement = hasPerm("canViewPatientPayments");
   const prescriptionHistory = usePatientPrescriptionHistory(
     canViewPrescriptionHistory && (tab === "summary" || tab === "prescriptions") ? file?.patient.id ?? null : null,
     contextAuthority,
@@ -623,9 +635,11 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       case "continue_visit":
         return { label: "استكمال زيارة اليوم", run: () => setTab("today"), primary: true };
       case "start_today_visit":
-        return { label: "بدء زيارة اليوم", run: () => void startTodayVisit(), primary: true };
+        return canCreateVisits
+          ? { label: "بدء زيارة اليوم", run: () => void startTodayVisit(), primary: true }
+          : null;
       case "collect_payment":
-        return summary?.canSeeFinancial
+        return summary?.canSeeFinancial && canViewPatientStatement && canCollectPayments
           ? { label: "تحصيل دفعة", run: () => setShowCollect(true), primary: true }
           : null;
       case "clinical_assessment": {
@@ -874,13 +888,15 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
               </button>
             ) : null}
 
-            <button
-              type="button"
-              onClick={() => setShowBookModal(true)}
-              className="rounded-xl bg-navy-800 px-3 py-2 text-xs font-bold text-white transition-opacity hover:opacity-90"
-            >
-              📅 حجز موعد
-            </button>
+            {canCreateAppointments ? (
+              <button
+                type="button"
+                onClick={() => setShowBookModal(true)}
+                className="rounded-xl bg-navy-800 px-3 py-2 text-xs font-bold text-white transition-opacity hover:opacity-90"
+              >
+                📅 حجز موعد
+              </button>
+            ) : null}
 
             <button
               type="button"
@@ -893,38 +909,44 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
             </button>
 
             {/* زر طباعة الملف الطبي الشامل */}
-            <a
-              href={`/print/dossier/${patient.id}`}
-              target="_blank"
-              rel="noopener"
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors flex items-center gap-1.5 shadow-xs"
-              title="طباعة الملف الطبي السريري الشامل A4"
-            >
-              <span>🖨️</span>
-              <span>الملف الشامل</span>
-            </a>
+            {canViewPatientDossier ? (
+              <a
+                href={`/print/dossier/${patient.id}`}
+                target="_blank"
+                rel="noopener"
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors flex items-center gap-1.5 shadow-xs"
+                title="طباعة الملف الطبي السريري الشامل A4"
+              >
+                <span>🖨️</span>
+                <span>الملف الشامل</span>
+              </a>
+            ) : null}
 
             {/* زر فتح محطة العلامات الحيوية */}
-            <button
-              type="button"
-              onClick={() => setShowVitalsModal(true)}
-              className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition-colors flex items-center gap-1.5 shadow-xs"
-              title="تسجيل وتحديث العلامات الحيوية وفصيلة الدم وضغط الدم"
-            >
-              <span>🩺</span>
-              <span>العلامات الحيوية</span>
-            </button>
+            {canEditPatientVitals ? (
+              <button
+                type="button"
+                onClick={() => setShowVitalsModal(true)}
+                className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition-colors flex items-center gap-1.5 shadow-xs"
+                title="تسجيل وتحديث العلامات الحيوية وفصيلة الدم وضغط الدم"
+              >
+                <span>🩺</span>
+                <span>العلامات الحيوية</span>
+              </button>
+            ) : null}
 
             {/* ربحية حالة المريض — تكلفة المواد من حركات المخزون (من مستودع الوكيل الآخر) */}
-            <button
-              type="button"
-              onClick={() => setShowProfitability(true)}
-              className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100 transition-colors flex items-center gap-1.5 shadow-xs"
-              title="فحص هامش ربح حالة هذا المريض — تكلفة المواد فيها من حركات المخزون نفسها"
-            >
-              <span>📈</span>
-              <span>ربحية الحالة</span>
-            </button>
+            {canViewProfitability ? (
+              <button
+                type="button"
+                onClick={() => setShowProfitability(true)}
+                className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100 transition-colors flex items-center gap-1.5 shadow-xs"
+                title="فحص هامش ربح حالة هذا المريض — تكلفة المواد فيها من حركات المخزون نفسها"
+              >
+                <span>📈</span>
+                <span>ربحية الحالة</span>
+              </button>
+            ) : null}
 
             {/* القائمة المنسدلة: المزيد */}
             <OwnerRecordActionMenu
@@ -947,10 +969,12 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                     💬 محادثة واتساب
                   </a>
                 ) : null}
-                <a href={`/messages?patient=${patient.id}`}
-                  className="block rounded-lg px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50">
-                  ✉️ مراسلة المريض
-                </a>
+                {canUseMessages ? (
+                  <a href={`/messages?patient=${patient.id}`}
+                    className="block rounded-lg px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50">
+                    ✉️ مراسلة المريض
+                  </a>
+                ) : null}
                 <button type="button" disabled={!canWritePrescriptions} onClick={() => setShowRxModal(true)}
                   className="block w-full rounded-lg px-3 py-2 text-right text-xs font-bold text-orange-800 hover:bg-orange-50">
                   ℞ وصفة طبية
@@ -963,11 +987,13 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                   className="block w-full rounded-lg px-3 py-2 text-right text-xs font-bold text-emerald-800 hover:bg-emerald-50">
                   📋 إرشادات العناية بعد العلاج
                 </button>
-                <button type="button" onClick={() => setEditing((open) => !open)}
-                  className="block w-full rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-800 hover:bg-slate-50">
-                  ✏️ تعديل بيانات الملف
-                </button>
-                {summary?.canSeeFinancial ? (
+                {canEditPatient ? (
+                  <button type="button" onClick={() => setEditing((open) => !open)}
+                    className="block w-full rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-800 hover:bg-slate-50">
+                    ✏️ تعديل بيانات الملف
+                  </button>
+                ) : null}
+                {summary?.canSeeFinancial && canViewPatientStatement ? (
                   <a href={`/print/statement/${patient.id}`} target="_blank" rel="noopener"
                     className="block rounded-lg px-3 py-2 text-xs font-bold text-navy-800 hover:bg-slate-50">
                     🖨️ طباعة كشف حساب
@@ -977,7 +1003,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                   className="block rounded-lg px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50">
                   ‹ قائمة المرضى
                 </a>
-                {admin ? (
+                {canDeletePatient ? (
                   <button type="button"
                     onClick={() => {
                       setMoreOpen(false);
@@ -987,7 +1013,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
                     🗑 حذف الملف نهائيًا
                   </button>
                 ) : null}
-                {admin ? (
+                {canDeletePatient ? (
                   <button type="button"
                     onClick={() => {
                       setMoreOpen(false);
@@ -1593,7 +1619,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       ) : null}
 
       {/* (P2-7) نافذة دمج ملفٍّ مكرر — المدير وحده */}
-      {showMerge && file ? (
+      {canDeletePatient && showMerge && file ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/70 p-4 backdrop-blur-xs overflow-y-auto"
           onClick={(e) => {
@@ -1672,7 +1698,7 @@ function PatientFileWorkspace({ id, checkoutVisitRequest }: { id: string; checko
       ) : null}
 
       {/* نافذة حذف الملف نهائيًا — المدير وحده، والتأكيد برقم الملف نفسه */}
-      {showDeleteFile && file ? (
+      {canDeletePatient && showDeleteFile && file ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/70 p-4 backdrop-blur-xs overflow-y-auto"
           onClick={(e) => {

@@ -17,6 +17,7 @@ export const OWNER_TRASH_ELIGIBLE_KINDS = [
   "appointment",
   "visit",
   "lab_order",
+  "user",
 ] as const;
 
 export type OwnerSoftTrashableKind = (typeof OWNER_TRASH_ELIGIBLE_KINDS)[number];
@@ -29,6 +30,7 @@ export const OWNER_TRASH_LIVE_MUTATION_KINDS = [
   "appointment",
   "visit",
   "lab_order",
+  "user",
 ] as const;
 
 export type OwnerPolicyActionType =
@@ -404,10 +406,10 @@ export const OWNER_RECORD_POLICY_CATALOG: Readonly<Record<OwnerRecordEntityKind,
     entityKind: "user",
     moduleKey: "settings",
     entityLabelAr: "حساب مستخدم",
-    supportsSoftTrashWhenClean: false,
-    defaultActionLabelAr: "تعليق الدخول أو إيقاف الحساب",
+    supportsSoftTrashWhenClean: true,
+    defaultActionLabelAr: "نقل الحساب المعطّل غير المستخدم إلى السلة",
     policySummaryAr:
-      "حسابات الدخول لا تُمحى حفاظًا على نسب التدقيق والهوية الموحّدة؛ وحساب المالك المحمي مصون ولا يجوز تعطيله.",
+      "الحساب المعطّل غير الإداري والخالي من الروابط والتاريخ يمكن إخفاؤه في سلة المالك مع مهلة استعادة 30 يومًا دون حذف صفه أو إعادة استخدام اسمه أو حذف تلقائي. يبقى معطلاً عند الاستعادة؛ الحسابات المرتبطة وحساب المالك محمية.",
   },
   audit_log: {
     entityKind: "audit_log",

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { CLINIC_TIME_ZONE, getOrthoCase, getPool, recordAudit } from "@/lib/db";
-import { putFile, removeFileByKey } from "@/lib/files";
+import { putFile } from "@/lib/files";
 import { verifyAndDecodeUploadedMedia } from "@/lib/image-decode";
 import { imageSize } from "@/lib/imageSize";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
@@ -332,19 +332,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
   } catch {
     await client.query("ROLLBACK").catch(() => {});
-    if (!stored.deduplicated) {
-      try {
-        const refCheck = await pool.query<{ c: string | number }>(
-          `SELECT COUNT(*)::int AS c FROM patient_documents WHERE storage_key = $1`,
-          [stored.key],
-        );
-        if (Number(refCheck.rows[0]?.c ?? 0) === 0) {
-          await removeFileByKey(stored.key);
-        }
-      } catch {
-        // Ignore cleanup probe failure
-      }
-    }
+    // A failed transaction does not prove exclusive ownership of these
+    // content-addressed bytes. Another upload (including expense/branding)
+    // may share the key before its row commits. Do not unlink without a
+    // coordinated reference/backup lifecycle; preserve potential orphans.
     return NextResponse.json(
       { message: "تعذّر حفظ النسخة المعدّلة للصورة." },
       { status: 500, headers: NO_STORE_HEADERS },

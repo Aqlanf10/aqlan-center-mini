@@ -1,11 +1,9 @@
 import { NextResponse } from "next/server";
-import { CLINIC_TIME_ZONE, backupSqlLines, recordAudit } from "@/lib/db";
+import { CLINIC_TIME_ZONE, backupSqlLines } from "@/lib/db";
 import { backupFileName } from "@/lib/backup";
 import { clinicDateString } from "@/lib/schedule";
-import { isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
-import { evaluateOwnerAuthorityForSession, resolveOwnerProofConfig } from "@/lib/owner-proof-runtime";
-import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
+import { fullBackupDownloadDecision, FULL_BACKUP_NO_STORE, recordFullBackupStart } from "@/lib/full-backup-grant";
 
 export const dynamic = "force-dynamic";
 
@@ -24,18 +22,10 @@ export async function GET() {
   if (!session) {
     return NextResponse.json({ message: "انتهت الجلسة. سجّل الدخول من جديد." }, { status: 401 });
   }
-  if (!isAdmin(session.role)) {
-    return NextResponse.json({ message: "النسخة الاحتياطية للمدير وحده." }, { status: 403 });
-  }
-  const ownerAuth = await evaluateOwnerAuthorityForSession(session);
-  if (resolveOwnerProofConfig().kind !== "unconfigured" && ownerAuth.proofState === "unreachable") {
-    return NextResponse.json(
-      { message: "خدمة إثبات هوية المالك غير متاحة حاليًا — يُحجب تنزيل النسخ الاحتياطية لحين عودة الخدمة." },
-      { status: 503 },
-    );
-  }
-  if (!ownerAuth.isVerifiedOwner && !(await hasLiveStaffRolePermission(session, "canExportData"))) {
-    return staffRolePermissionDenied(session.role, "canExportData");
+  const decision = await fullBackupDownloadDecision(session);
+  if (decision !== 200) {
+    return NextResponse.json({ message: decision === 503 ? "تعذّر التحقق من صلاحية النسخ الاحتياطي الآن." : "تنزيل النسخ الاحتياطية للمالك أو لمن فوّضه صراحةً فقط." },
+      { status: decision, headers: FULL_BACKUP_NO_STORE });
   }
 
   const now = new Date();
@@ -49,11 +39,13 @@ export async function GET() {
    * ما يخرج من النظام. ولو سُجّل بعد الاكتمال لما بقي أثرٌ لتنزيلٍ قُطع في منتصفه —
    * وقد خرج نصف الأرشيف فعلًا.
    */
-  await recordAudit({
+  if (!(await recordFullBackupStart({
     action: "backup.download",
     details: { التاريخ: date, الوقت: time },
     actor: session.username, actorRole: session.role,
-  });
+  }))) {
+    return NextResponse.json({ message: "تعذّر تسجيل بدء تنزيل النسخة؛ لم تُرسل أي بيانات." }, { status: 503, headers: FULL_BACKUP_NO_STORE });
+  }
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({

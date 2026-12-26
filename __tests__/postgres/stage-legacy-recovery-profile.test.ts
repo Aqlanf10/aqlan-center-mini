@@ -48,11 +48,11 @@ it('runs canonical staged restore on a fresh target with the pinned historical s
     const result=await stagedRestore({archivePath,targetUrl:url.toString(),stagingDir,stageLegacyProfile:true});
     expect(result.errors).toEqual([]);
     expect(result).toMatchObject({ok:true,readyForCutover:false,documentsRestored:1,documentsVerified:1});
-    // 97 current migrations plus the same 33 pinned historical migrations.
-    expect(result.migrationsApplied).toHaveLength(130);
+    // 100 current migrations plus the same 33 pinned historical migrations.
+    expect(result.migrationsApplied).toHaveLength(133);
     expect(result.migrationsApplied).toEqual(files.map(file => file.version));
-    expect(result.migrationsApplied.at(-1)).toBe('0174');
-    expect(result.skippedMigrationRecordLines).toBe(130);
+    expect(result.migrationsApplied.at(-1)).toBe('0177');
+    expect(result.skippedMigrationRecordLines).toBe(133);
     expect((await fixture.archiveTarget.query("SELECT checksum, adopted FROM schema_migrations WHERE version='0147'")).rows)
       .toEqual([{checksum:'6dabb357f2944c83626f717f4c4a8c601add730914be38a022285672315b3bfb', adopted:false}]);
     expect(await readFile(join(stagingDir,storageKey))).toEqual(bytes);

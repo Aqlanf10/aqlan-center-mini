@@ -16,6 +16,7 @@ import DoctorSchedulingPermissions from "@/components/settings/DoctorSchedulingP
 import { StaffFinanceEditor } from "@/components/settings/staff-finance-editor";
 import RolePermissionsEditor from "@/components/settings/RolePermissionsEditor";
 import ModuleVisibilitySection from "@/components/settings/ModuleVisibilitySection";
+import FullBackupDownloadPermission from "@/components/settings/FullBackupDownloadPermission";
 import {
   RECEPTION_DEFERRED_OR_BLOCKED_NOTES,
   RECEPTION_EDITOR_KEYS,
@@ -310,10 +311,11 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
               <p className="text-xs text-slate-500">يفتح محرر الحساب الحالي. احفظ مسودة الأذونات أو تجاهلها أولًا. تعديل الملف لا يظهر في سجل أذونات الاستقبال.</p>
             </div>}
             <div ref={permissionPanel} id="staff-permissions-panel" role="tabpanel" aria-labelledby="staff-permissions-tab" hidden={tab !== "permissions"} className="space-y-4">
+            {selected && <FullBackupDownloadPermission key={selected.id} staffId={selected.id} />}
             {selected && <div className="flex flex-wrap gap-2">
               {([["توسيع الوحدات", true], ["طيّ الوحدات", false]] as const).map(([label, open]) => (
                 <button key={label} type="button" onClick={() => {
-                  permissionPanel.current?.querySelectorAll<HTMLDetailsElement>("details[data-permission-module], #staff-ortho-permissions").forEach(details => { details.open = open; });
+                  permissionPanel.current?.querySelectorAll<HTMLDetailsElement>("details[data-permission-module], details[data-backup-download-permission], #staff-ortho-permissions").forEach(details => { details.open = open; });
                 }} className="min-h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700">{label}</button>
               ))}
             </div>}

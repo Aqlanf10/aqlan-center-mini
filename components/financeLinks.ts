@@ -100,9 +100,67 @@ const ORDERED_LINKS: { href: string; label: string; group: string; pillarId: "ca
   { href: "/finance/reports", label: "التقارير المالية", group: "المحاسبة والتقارير", pillarId: "gl" },
 ];
 
-export function financeLinks(current: string): FinanceLink[] {
-  return ORDERED_LINKS.map((link) => ({
-    ...link,
-    current: link.href === current,
-  }));
+import { pageVisibleToRole } from "@/lib/role-routes";
+
+export interface FinanceLinkAccessContext {
+  role?: string | null;
+  isOwner?: boolean;
+  effectivePermissions?: Readonly<Record<string, boolean>> | null;
+  financeAccess?: unknown;
+}
+
+export function canSeeFinanceLink(href: string, access?: FinanceLinkAccessContext | null): boolean {
+  if (!access || !access.role) return true;
+  if (access.role === "admin" && access.isOwner === true) return true;
+  if (!pageVisibleToRole(access.role, href, access.financeAccess)) return false;
+  if (access.role !== "admin") return true;
+
+  const perms = access.effectivePermissions;
+  if (!perms) return true;
+  const has = (key: string) => perms[key] !== false;
+
+  switch (href) {
+    case "/finance":
+      return (
+        has("canViewClinicFinance") ||
+        has("canOperateShift") ||
+        has("canCollectPayments") ||
+        has("canViewInvoices") ||
+        has("canViewExpenses") ||
+        has("canViewPatientPayments")
+      );
+    case "/finance/reconciliation":
+    case "/finance/insurance":
+    case "/finance/lab-accounting":
+    case "/finance/accounting":
+    case "/finance/opening":
+    case "/finance/fx":
+    case "/finance/reports":
+      return has("canViewClinicFinance");
+    case "/finance/debts":
+      return has("canViewPatientPayments");
+    case "/finance/plans":
+      return has("canViewPlans");
+    case "/finance/services":
+      return has("canViewSettings") || has("canEditFinanceSettings");
+    case "/finance/insurance/settings":
+      return has("canEditFinanceSettings");
+    case "/finance/commissions":
+      return has("canViewCommissions");
+    case "/finance/expense-categories":
+      return has("canViewExpenses");
+    case "/finance/parties":
+      return has("canManageSupplierFinance") || has("canViewClinicFinance");
+    default:
+      return true;
+  }
+}
+
+export function financeLinks(current: string, access?: FinanceLinkAccessContext | null): FinanceLink[] {
+  return ORDERED_LINKS
+    .filter((link) => canSeeFinanceLink(link.href, access))
+    .map((link) => ({
+      ...link,
+      current: link.href === current,
+    }));
 }

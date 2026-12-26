@@ -1,4 +1,4 @@
-// The source product format is retained for unified 6-entity owner soft-trash integration.
+// The source product format is retained for unified owner soft-trash integration.
 export const OWNER_HR_TRASH_SETTING_KEY = "owner_hr_trash_bin_v1";
 export const OWNER_HR_TRASH_RETENTION_DAYS = 30;
 
@@ -8,7 +8,8 @@ export type OwnerTrashSqlEntityKind =
   | "patient"
   | "appointment"
   | "visit"
-  | "lab_order";
+  | "lab_order"
+  | "user";
 
 const ALLOWED_SQL_ENTITY_KINDS: ReadonlySet<string> = new Set<OwnerTrashSqlEntityKind>([
   "hr_contract",
@@ -17,6 +18,7 @@ const ALLOWED_SQL_ENTITY_KINDS: ReadonlySet<string> = new Set<OwnerTrashSqlEntit
   "appointment",
   "visit",
   "lab_order",
+  "user",
 ]);
 
 export function sqlExcludeTrashedEntity(
@@ -61,4 +63,8 @@ export function sqlExcludeTrashedVisit(qualifiedVisitId: string): string {
 
 export function sqlExcludeTrashedLabOrder(qualifiedLabOrderId: string): string {
   return sqlExcludeTrashedEntity("lab_order", qualifiedLabOrderId);
+}
+
+export function sqlExcludeTrashedUser(qualifiedUserId: string): string {
+  return sqlExcludeTrashedEntity("user", qualifiedUserId);
 }

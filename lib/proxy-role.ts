@@ -45,8 +45,8 @@ export async function verifiedSessionAccess(token: string | undefined | null, se
   role: string; financeAccess?: Record<string, unknown>;
 } | null> {
   if (!token || !secret || secret.length < 32) return null;
-  const [body, signature] = token.split(".");
-  if (!body || !signature) return null;
+  const [body, signature, extra] = token.split(".");
+  if (!body || !signature || extra !== undefined) return null;
   try {
     const expected = toBase64Url(await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(body)));
     if (!sameString(expected, signature)) return null;

@@ -58,6 +58,11 @@ const READ: readonly Method[] = ["GET", "HEAD"];
 const COMMON: Rule[] = [
   { path: "/account" },
   { path: "/api/auth/me" },
+  // Still denied by the handler unless the verified owner explicitly grants this account.
+  { path: "/api/backup/access" },
+  { path: "/api/backup/full" },
+  { path: "/api/backup" },
+  { path: "/api/backup/documents" },
   { path: "/api/auth/logout", methods: ["POST"] },
   { path: "/api/auth/password", methods: ["POST"] },
 ];
