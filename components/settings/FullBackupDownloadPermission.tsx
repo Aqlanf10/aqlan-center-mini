@@ -37,12 +37,12 @@ export default function FullBackupDownloadPermission({ staffId }: { staffId: num
     finally { setBusy(false); }
   }
   return (
-    <details open data-permission-module className="rounded-xl border border-amber-300 bg-white p-4">
+    <details open data-backup-download-permission className="rounded-xl border border-amber-300 bg-white p-4">
       <summary className="cursor-pointer font-bold text-navy-900">صلاحية تنزيل النسخة الاحتياطية الكاملة</summary>
       <p className="mt-2 text-sm text-slate-600">إذن مستقل وخطير، معطّل افتراضيًا. يمنح الموظف تنزيل قاعدة البيانات والأشعة والمستندات فقط، ولا يمنحه إدارة النسخ أو استعادتها أو حذفها أو تفويض غيره.</p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <span className="font-bold">{view ? (view.granted ? "ممنوحة لهذا الحساب" : "غير ممنوحة") : "جارٍ التحقق…"}</span>
-        <label className="text-xs font-bold">سبب التغيير
+        <label className="text-xs font-bold">سبب تغيير صلاحية التنزيل
           <input value={reason} onChange={e => setReason(e.target.value)} maxLength={240}
             className="ms-2 rounded-lg border border-slate-300 px-3 py-2" disabled={!view || busy} />
         </label>

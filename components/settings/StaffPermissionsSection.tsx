@@ -315,7 +315,7 @@ export default function StaffPermissionsSection({ onClose, onEditReception, onNa
             {selected && <div className="flex flex-wrap gap-2">
               {([["توسيع الوحدات", true], ["طيّ الوحدات", false]] as const).map(([label, open]) => (
                 <button key={label} type="button" onClick={() => {
-                  permissionPanel.current?.querySelectorAll<HTMLDetailsElement>("details[data-permission-module], #staff-ortho-permissions").forEach(details => { details.open = open; });
+                  permissionPanel.current?.querySelectorAll<HTMLDetailsElement>("details[data-permission-module], details[data-backup-download-permission], #staff-ortho-permissions").forEach(details => { details.open = open; });
                 }} className="min-h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700">{label}</button>
               ))}
             </div>}

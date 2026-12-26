@@ -798,6 +798,13 @@ async function main() {
     const deskCollect = aqlanPage.getByRole("checkbox", { name: "تحصيل مدفوعات المرضى" });
     await deskCollect.waitFor({ state: "visible" });
     assert(await deskCollect.isChecked(), "Central editor shows current collection grant");
+    // The owner-only backup grant is a separate control, not one of the ten
+    // ordinary permission groups or the shared permission change reason.
+    const backupGrant = aqlanPage.locator("details[data-backup-download-permission]");
+    await backupGrant.getByText("غير ممنوحة", { exact: true }).waitFor();
+    assert(await backupGrant.count() === 1, "Exactly one independent full-backup download control");
+    assert(await backupGrant.getByLabel("سبب تغيير صلاحية التنزيل", { exact: true }).count() === 1, "Backup has its own audit reason");
+    assert(await backupGrant.getByRole("button", { name: "منح صلاحية التنزيل", exact: true }).isDisabled(), "No grant without an explicit audit reason");
     const saveCentral = async (checked) => {
       await deskCollect.setChecked(checked);
       await aqlanPage.getByLabel("سبب التغيير").fill("تحقق اصطناعي من فصل الأذونات");

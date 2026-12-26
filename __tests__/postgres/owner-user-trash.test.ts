@@ -15,7 +15,7 @@ const actor = "synthetic-archive-owner";
 beforeAll(async () => {
   fixture = await openBackupTimestampFixture({...process.env});
   const files = await loadMigrationFiles();
-  expect(files.at(-1)).toMatchObject(OWNER_USER_TRASH_GUARD_MIGRATION);
+  expect(files.find(file => file.version === OWNER_USER_TRASH_GUARD_MIGRATION.version)).toMatchObject(OWNER_USER_TRASH_GUARD_MIGRATION);
   await migrate(fixture.source,{apply:true,files});
   const {rows:[ownerRow]} = await fixture.source.query("INSERT INTO users(username,display_name,password_hash,role,is_active) VALUES($1,'Owner test','synthetic','admin',true) RETURNING id",[actor]);
   owner={userId:ownerRow.id,username:actor,role:"admin",expiresAt:Date.now()+3_600_000,credentialVersion:"synthetic"};
