@@ -13,7 +13,16 @@ import { destinationProviders } from "@/lib/backupDestinations";
 import { nextScheduledRunIso } from "@/lib/backupSchedule";
 import { readBackupHistory } from "@/lib/backupHistory";
 import { manualBackupDeleteProtection } from "@/lib/backupAdmin";
-import { readRestoreDrillState, restoreDrillAvailability } from "@/lib/restore/admin";
+import {
+  readRestoreDrillHistory,
+  readRestoreDrillState,
+  restoreDrillAvailability,
+  type RestoreDrillState,
+} from "@/lib/restore/admin";
+import {
+  evaluateRestoreDrillFreshness,
+  resolveRestoreDrillMaxAgeDays,
+} from "@/lib/restore/periodic-drill";
 import { resolveBackupDirectory } from "@/lib/backupVolume";
 import { readProductionBackupActivationState } from "@/lib/productionBackup";
 
@@ -33,6 +42,25 @@ export const dynamic = "force-dynamic";
 
 const noStore = (body: unknown, status: number): NextResponse =>
   NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+function sanitizeDrillSummary(entry: RestoreDrillState) {
+  return {
+    backupId: entry.backupId,
+    requestedAt: entry.requestedAt,
+    completedAt: entry.completedAt,
+    triggerType: entry.triggerType === "scheduled" ? "scheduled" : "manual",
+    status: entry.status,
+    targetEnvironment: entry.targetEnvironment,
+    archiveSha256: entry.archiveSha256,
+    documentsVerified: entry.documentsVerified,
+    tablesCount: entry.tablesCount,
+    durationMs: entry.durationMs,
+    readyForCutover: entry.readyForCutover,
+    cutoverBlocker: entry.cutoverBlocker,
+    errorCode: entry.errorCode,
+    verificationSummary: entry.verificationSummary ?? null,
+  };
+}
 
 export async function GET() {
   const auth = await requireBackupAdminReadOnly();
@@ -117,7 +145,15 @@ export async function GET() {
 
   const activation = volumeRoot ? await readProductionBackupActivationState(volumeRoot) : null;
   const restoreAvailability = restoreDrillAvailability(process.env);
-  const lastRestoreDrill = backupDir ? await readRestoreDrillState(backupDir) : null;
+  const [lastRestoreDrill, restoreDrillHistory] = backupDir
+    ? await Promise.all([readRestoreDrillState(backupDir), readRestoreDrillHistory(backupDir)])
+    : [null, []];
+  const restoreFreshness = evaluateRestoreDrillFreshness({
+    latestVerifiedBackup: lastSuccess,
+    lastDrill: lastRestoreDrill,
+    history: restoreDrillHistory,
+    maxAgeDays: resolveRestoreDrillMaxAgeDays(process.env),
+  });
 
   return noStore({
     config: {
@@ -176,22 +212,9 @@ export async function GET() {
       available: restoreAvailability.available,
       targetEnvironment: restoreAvailability.targetEnvironment,
       reason: restoreAvailability.reason,
-      lastDrill: lastRestoreDrill
-        ? {
-            backupId: lastRestoreDrill.backupId,
-            requestedAt: lastRestoreDrill.requestedAt,
-            completedAt: lastRestoreDrill.completedAt,
-            status: lastRestoreDrill.status,
-            targetEnvironment: lastRestoreDrill.targetEnvironment,
-            archiveSha256: lastRestoreDrill.archiveSha256,
-            documentsVerified: lastRestoreDrill.documentsVerified,
-            tablesCount: lastRestoreDrill.tablesCount,
-            durationMs: lastRestoreDrill.durationMs,
-            readyForCutover: lastRestoreDrill.readyForCutover,
-            cutoverBlocker: lastRestoreDrill.cutoverBlocker,
-            errorCode: lastRestoreDrill.errorCode,
-          }
-        : null,
+      freshness: restoreFreshness,
+      lastDrill: lastRestoreDrill ? sanitizeDrillSummary(lastRestoreDrill) : null,
+      history: restoreDrillHistory.slice(0, 10).map(sanitizeDrillSummary),
     },
     history: verifiedRecords.slice(0, 100).map((record) => ({
       backupId: record.backupId,

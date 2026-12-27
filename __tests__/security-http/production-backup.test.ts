@@ -119,6 +119,31 @@ describe("نقطة ضرب المجدول — POST /api/internal/backup/run", () 
   });
 });
 
+describe("نقطة ضرب اختبار الاستعادة الدوري — POST /api/internal/backup/restore-drill", () => {
+  it("GET ⇒ 405", async () => {
+    const response = await authedGet("/api/internal/backup/restore-drill", h.sessions.admin);
+    expect(response.status).toBe(405);
+  });
+
+  it("بلا Bearer وبلا كوكي ⇒ 401 من حارس الحدود (الباب قبل المسار)", async () => {
+    const response = await fetch(`${baseUrl}/api/internal/backup/restore-drill`, { method: "POST" });
+    expect(response.status).toBe(401);
+    const body = await response.json() as { message?: string };
+    expect(body.message).not.toMatch(/token|secret|DATABASE|postgres/i);
+  });
+
+  it("Bearer صريح والسر غير مهيَّأ في بيئة الاختبار ⇒ فشل مغلق 503 من المسار", async () => {
+    const response = await fetch(`${baseUrl}/api/internal/backup/restore-drill`, {
+      method: "POST",
+      headers: { Authorization: "Bearer guessed-token" },
+    });
+    expect(response.status).toBe(503);
+    const body = await response.json() as { message?: string };
+    expect(body.message).not.toMatch(/token|secret|DATABASE|postgres/i);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  });
+});
+
 describe("(I) نسخ «الآن» اليدوي القابل للتكرار — POST /api/settings/backup/run", () => {
   it("مجهول ⇒ 401 (بلا كوكي وبلا Bearer)", async () => {
     const response = await fetch(`${baseUrl}/api/settings/backup/run`, {
