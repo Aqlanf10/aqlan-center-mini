@@ -15,10 +15,10 @@ export function useOrthoDraft(key: string, patientId?: number, caseId?: number) 
   const parent = useContext(OrthoOwnerContext);
   const session = useSession();
   const authority = sessionScope(session);
-  const fallback = useMemo(() => makeOwner(true), [authority, patientId, caseId]);
+  const fallback = useMemo(() => ({ authority, patientId, caseId, owner: makeOwner(true) }), [authority, patientId, caseId]).owner;
   const owner = parent ?? fallback;
   const draft = draftFor(owner, key);
-  const lease = useMemo(() => makeViewLease(), [owner, draft]);
+  const lease = useMemo(() => ({ owner, draft, lease: makeViewLease() }), [owner, draft]).lease;
   const [, render] = useState(0);
   useLayoutEffect(() => {
     if (!parent) owner.activateStandaloneDraft(key, draft);

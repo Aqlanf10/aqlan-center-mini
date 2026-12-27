@@ -11,11 +11,11 @@
  * 5. التقارير والشهادات الطبية الرسمية (draft_medical_report_form)
  */
 
-import { getPatient, searchPatients, getSettings } from "../db";
+import { getPatient, searchPatients } from "../db";
 import { CONSENT_TEMPLATES, getConsentTemplate, type ConsentTemplate } from "../consent-templates";
 import { buildInstallmentPlanAgreement, STANDARD_PLAN_TERMS, type Installment } from "../plans";
 import { parseMedicalAlerts } from "../patient";
-import { formatMoney, type Currency, isCurrency } from "../money";
+import { formatMoney, type Currency } from "../money";
 import { toWhatsAppNumber } from "../reminders";
 import type { AiToolContext, ToolExecutionResult, KpiCard, ActionButton, StructuredTable } from "./types";
 
@@ -475,7 +475,7 @@ export async function draftPatientIntakeFormAction(
     chiefComplaint?: string;
     medicalHistory?: string;
   },
-  context: AiToolContext,
+  _context: AiToolContext,
 ): Promise<ToolExecutionResult> {
   const name = params.fullName || "مريض جديد";
   const phone = params.phone || "—";

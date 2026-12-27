@@ -9,12 +9,11 @@ import { clinicDateString } from "@/lib/schedule";
 import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatMoney, type Currency } from "@/lib/money";
-import { friendlyDate, friendlyDateLong } from "@/lib/reminders";
+import { friendlyDate } from "@/lib/reminders";
 import {
   type LabOrder,
   LAB_TOOTH_ROLE_META,
   parseLabTeeth,
-  LAB_PRIORITY_LABEL,
   WORK_TYPES,
   labToothInputProblem,
 } from "@/lib/lab";
@@ -36,7 +35,7 @@ const STATUS_MAP: Record<string, { label: string; bg: string; text: string }> = 
   cancelled: { label: "ملغى", bg: "bg-slate-50 border-slate-200", text: "text-slate-500" },
 };
 
-type LabReadOwner = { active: boolean; sequence: number; controller: AbortController | null };
+type LabReadOwner = { scope: string; active: boolean; sequence: number; controller: AbortController | null };
 type LabName = { labName: string; labPhone: string | null };
 type LabReadState =
   | { owner: LabReadOwner; status: "loading" }
@@ -81,7 +80,6 @@ function isPatientLabList(value: unknown, patientId: number): value is { orders:
 
 export function PatientLabOrders({
   patientId,
-  patientName,
   base = "YER",
 }: {
   patientId: number;
@@ -99,7 +97,7 @@ export function PatientLabOrders({
   const scope = JSON.stringify([patientId, session?.username, session?.role, session?.permissions ?? null, session?.effectivePermissions ?? null, session?.isOwner]);
   const hasPrincipal = !!session?.username && !!session?.role;
   const hasContext = hasPrincipal && Number.isSafeInteger(patientId) && patientId > 0;
-  const owner = useMemo<LabReadOwner>(() => ({ active: false, sequence: 0, controller: null }), [scope]);
+  const owner = useMemo<LabReadOwner>(() => ({ scope, active: false, sequence: 0, controller: null }), [scope]);
   const [readState, setReadState] = useState<LabReadState | null>(null);
   const currentRead = readState?.owner === owner ? readState : null;
   const loading = !currentRead || currentRead.status === "loading";

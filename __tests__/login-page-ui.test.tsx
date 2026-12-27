@@ -6,6 +6,8 @@ const h = vi.hoisted(() => ({ values: [] as unknown[], cursor: 0, effects: [] as
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
   return { ...react,
+    // This harness renders on demand. Read the actual client snapshot on each render.
+    useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
     useState: (initial: unknown) => {
       const i = h.cursor++;
       if (!(i in h.values)) h.values[i] = initial;
@@ -74,6 +76,16 @@ describe("login reference UI preserves auth boundaries", () => {
     expect(node("username").props.value).toBe("old-user");
     (checkbox().props.onChange as (e:unknown)=>void)({ target: { checked: false } });
     expect(storage.size).toBe(0);
+  });
+  it("keeps manual username edits and cleared URL errors across connectivity changes", () => {
+    storage.set(key, "old-user");
+    window.location.search = "?error=invalid_credentials";
+    expect(txt(node("login-error-alert"))).toContain("غير صحيحة");
+    change(node("username"), "new-user");
+    vi.stubGlobal("navigator", { onLine: false });
+    expect(node("username").props.value).toBe("new-user");
+    expect(node("login-error-alert")).toBeUndefined();
+    expect(storage.get(key)).toBe("old-user");
   });
   it("does not let unreliable offline hints block server login", async () => {
     vi.stubGlobal("navigator", { onLine: false });

@@ -144,7 +144,7 @@ export default function LabAccountingPage() {
     }));
   };
 
-  const isLabChanged = (lab: LabMapping) => {
+  const isLabChanged = useCallback((lab: LabMapping) => {
     const draft = drafts[lab.id];
     if (!draft) return false;
     return (
@@ -153,11 +153,11 @@ export default function LabAccountingPage() {
       draft.autoPostJournal !== lab.autoPostJournal ||
       (draft.customAccountName || "") !== (lab.customAccountName || "")
     );
-  };
+  }, [drafts]);
 
   const hasAnyChanges = useMemo(() => {
     return mappings.some((m) => isLabChanged(m));
-  }, [mappings, drafts]);
+  }, [mappings, isLabChanged]);
 
   const saveSingle = async (id: number) => {
     const draft = drafts[id];

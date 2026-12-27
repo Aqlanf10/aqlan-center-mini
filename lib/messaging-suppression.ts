@@ -24,7 +24,7 @@ export interface EndpointSuppression {
 }
 
 const opaque = (value: unknown, max = 200): value is string => typeof value === "string"
-  && value.length > 0 && value.length <= max && value === value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+  && value.length > 0 && value.length <= max && value === value.trim() && !/[^\u0020-\u007e\u0080-\uffff]/.test(value);
 const patientIdValid = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0;
 const channelValid = (value: unknown): value is MessagingChannel => isOccasionChannel(value) || value === "email";
 
@@ -37,7 +37,7 @@ export function canonicalMessagingEndpoint(channel: MessagingChannel, value: str
   const disallowed = ["<", ">", ",", ";", ":", '"', "\\", "(", ")", "[", "]"];
   return endpoint.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(endpoint)
     && !disallowed.some(character => endpoint.includes(character))
-    && !/[\x00-\x1f\x7f]/.test(endpoint) ? endpoint : null;
+    && !/[^\u0020-\u007e\u0080-\uffff]/.test(endpoint) ? endpoint : null;
 }
 
 /** DB helpers accept canonical endpoints only; no guessing country or last-nine matching. */

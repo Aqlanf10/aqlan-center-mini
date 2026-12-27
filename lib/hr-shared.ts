@@ -352,7 +352,7 @@ export function validatePayTermsInput(source: Record<string, unknown>): PayTerms
 export function cleanJobTitle(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value
-    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[^\u0020-\u007e\u0080-\uffff]/g, "")
     .replace(/\s+/g, " ")
     .trim();
   if (trimmed.length > 80) return null;

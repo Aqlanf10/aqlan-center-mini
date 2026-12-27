@@ -182,7 +182,6 @@ export function computeCephalometricMetrics(
   const Or = px('Or');
   const Ba = px('Ba');
   const Ar = px('Ar');
-  const Co = px('Co');
   const ANS = px('ANS');
   const PNS = px('PNS');
   const A = px('A');
@@ -204,8 +203,6 @@ export function computeCephalometricMetrics(
   const Col = px('Col');
   const Sn = px('Sn');
   const Ls = px('Ls');
-  const Li = px('Li');
-  const PogS = px('PogS');
 
   // Detect radiograph facing direction (+1 standard right-facing where N.x >= S.x; -1 left-facing)
   const anteriorSign: 1 | -1 =

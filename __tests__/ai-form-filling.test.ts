@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  executeAiTool,
   getRegisteredToolNames,
   findToolByNameOrAlias,
 } from "../lib/ai-tools/registry";

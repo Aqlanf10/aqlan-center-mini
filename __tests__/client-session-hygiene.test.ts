@@ -34,7 +34,7 @@ function walkClientSources(dir: string, out: string[] = []): string[] {
 }
 
 function isClientComponent(source: string): boolean {
-  return /^\s*[\"']use client[\"']/m.test(source);
+  return /^\s*["']use client["']/m.test(source);
 }
 
 const clientFiles = [
@@ -61,7 +61,7 @@ describe("(P2-FIX-1) انحدار جلسة المتصفح — لا توكن في
       const text = readFileSync(file, "utf8");
       // أي توليد ترويسة Authorization بقيمة Bearer في كود client — يكفي النمط
       // ذاته ولو بدا غير مُفعَّل (المسارات الميتة تُعاد تشغيلها).
-      return /Authorization[\"']?\s*[,:]=?\s*[\"'`]\s*Bearer|headers\.set\(\s*[\"']Authorization/i.test(text);
+      return /Authorization["']?\s*[,:]=?\s*["'`]\s*Bearer|headers\.set\(\s*["']Authorization/i.test(text);
     });
     expect(offenders).toEqual([]);
   });

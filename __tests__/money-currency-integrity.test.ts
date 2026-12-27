@@ -14,7 +14,7 @@ vi.stubEnv("NODE_ENV", "test");
 vi.stubEnv("RAILWAY_PROJECT_ID", "");
 
 const { getPool, resetPoolForTesting, ensureSchema, openShift, recordPayment } = await import("../lib/db");
-const { toBaseAmount, MINOR_UNITS, patientBalance } = await import("../lib/money");
+const { toBaseAmount, MINOR_UNITS } = await import("../lib/money");
 
 let patientId: number;
 /* (TD-05 owner review) الدفعات الأجنبية هنا مقدَّمات على خطط اتفاقاتها —

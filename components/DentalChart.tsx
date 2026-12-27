@@ -6,8 +6,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   CONDITION_LABEL, PERMANENT_LOWER, PERMANENT_UPPER,
   STAGE_LABEL, buildChart, chartSummary, isPrimary, toothName, toUniversal,
-  calculatePerioAssessment, type ConditionStage, type ToothCondition, type ToothRecord, type ToothState,
-  type ToothPerioRecord, type PerioAssessmentSummary, type PerioSite,
+  type ConditionStage, type ToothCondition, type ToothRecord, type ToothState,
+  type ToothPerioRecord, type PerioSite,
 } from "@/lib/dental";
 import { useSession, type SessionInfo } from "./SessionProvider";
 import { isAdmin } from "@/lib/roles";
@@ -69,11 +69,6 @@ function DentalChartWorkspace({ patientId, session }: { patientId: number; sessi
   const [perioRecords, setPerioRecords] = useState<Record<number, ToothPerioRecord>>({});
 
   const [perioActiveTooth, setPerioActiveTooth] = useState<number | null>(null);
-
-  const perioSummary = useMemo(
-    () => calculatePerioAssessment(Object.values(perioRecords)),
-    [perioRecords],
-  );
 
 
   const load = useCallback(async () => {
@@ -631,11 +626,11 @@ export function PerioChartView({
 }) {
   const [activeTooth, setActiveTooth] = useState<number | null>(initialTooth ?? teethUpper[0] ?? 16);
 
-  useEffect(() => {
-    if (initialTooth) {
-      setActiveTooth(initialTooth);
-    }
-  }, [initialTooth]);
+  const [previousTooth, setPreviousTooth] = useState(initialTooth);
+  if (!Object.is(initialTooth, previousTooth)) {
+    setPreviousTooth(initialTooth);
+    if (initialTooth) setActiveTooth(initialTooth);
+  }
 
   if (!recordingAvailable) {
     return (
@@ -671,7 +666,7 @@ export function PerioChartView({
     onUpdate(updated);
   };
 
-  const getSiteBadge = (depth: number, bleeding: boolean) => {
+  const getSiteBadge = (depth: number) => {
     let bg = "bg-emerald-50 text-emerald-800 border-emerald-300";
     if (depth === 4) bg = "bg-amber-100 text-amber-900 border-amber-400 font-bold";
     if (depth >= 5) bg = "bg-red-500 text-white border-red-600 font-black";
@@ -705,7 +700,6 @@ export function PerioChartView({
               key={i}
               className={`h-4 min-w-[14px] px-0.5 rounded text-[9px] font-bold flex items-center justify-center ${getSiteBadge(
                 site.depth,
-                site.bleeding,
               )}`}
             >
               {site.depth}
@@ -767,7 +761,6 @@ export function PerioChartView({
                           onChange={(e) => updateSite("facial", idx as 0 | 1 | 2, "depth", Number(e.target.value))}
                           className={`rounded-lg px-2 py-1 text-xs font-black border ${getSiteBadge(
                             site.depth,
-                            site.bleeding,
                           )}`}
                         >
                           {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (
@@ -814,7 +807,6 @@ export function PerioChartView({
                           onChange={(e) => updateSite("lingual", idx as 0 | 1 | 2, "depth", Number(e.target.value))}
                           className={`rounded-lg px-2 py-1 text-xs font-black border ${getSiteBadge(
                             site.depth,
-                            site.bleeding,
                           )}`}
                         >
                           {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (

@@ -211,7 +211,7 @@ export function parsePatientVitals(text: string | null | undefined): {
   }
 
   // محاولة استخراج مرنة من النص الحر إن وُجدت صيغ مباشرة
-  const freeBp = clean.match(/(?:ضغط|BP)[\s:=]*(\d{2,3})\s*[\/\\-]\s*(\d{2,3})/i);
+  const freeBp = clean.match(/(?:ضغط|BP)[\s:=]*(\d{2,3})\s*[/\\-]\s*(\d{2,3})/i);
   if (freeBp) {
     bpSystolic = Number(freeBp[1]);
     bpDiastolic = Number(freeBp[2]);

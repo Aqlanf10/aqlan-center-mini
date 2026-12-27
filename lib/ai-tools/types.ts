@@ -5,7 +5,6 @@
 
 import type { Role } from "../roles";
 import type { DoctorPermissions } from "../doctor-permissions";
-import type { Currency } from "../money";
 
 export interface AiToolContext {
   userId?: number;

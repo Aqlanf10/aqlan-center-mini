@@ -6,7 +6,7 @@ import { runBackupCycle, type BackupCycleInput } from "../lib/backupEngine";
 import { resolveBackupRunConfig, mergeBackupRunConfig, parseVolumeBackupConfigPatch } from "../lib/backupConfig";
 import { readVolumeBackupConfig, writeVolumeBackupConfig } from "../lib/backupRuntimeConfig";
 import { backupStateDir, atomicWriteJson, isValidBackupArchiveId, resolveBackupArchivePath, readJsonFile, resolveBackupDirectory } from "../lib/backupVolume";
-import { readBackupHistory, upsertBackupHistoryRecord, HISTORY_FILE_NAME } from "../lib/backupHistory";
+import { readBackupHistory, HISTORY_FILE_NAME } from "../lib/backupHistory";
 import { runBackupRetention } from "../lib/backupRetention";
 import { replicationStatusOf, railwayVolumeProvider, googleDriveProvider, localAgentProvider, type DestinationResult } from "../lib/backupDestinations";
 import { uniqueDocumentsByStorageKey, type BackupDocument } from "../lib/fullBackup";

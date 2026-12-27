@@ -55,17 +55,19 @@ export function useOrthoPermissions(options: {
     const params = new URLSearchParams();
     if (patientId && patientId > 0) params.set("patientId", String(patientId));
     if (orthoCaseId && orthoCaseId > 0) params.set("orthoCaseId", String(orthoCaseId));
-    const response = await fetch(`/api/ortho/my-permissions?${params}`, { cache: "no-store", signal })
+    await fetch(`/api/ortho/my-permissions?${params}`, { cache: "no-store", signal })
       .then(res => res.ok ? res.json() as Promise<RawPermissionsResponse> : null)
-      .catch(() => null);
-    if (!signal?.aborted) setState({
-      loading: false,
-      moduleVisible: response?.moduleVisible === true,
-      isOwner: response?.isOwner === true,
-      permissions: response?.permissions ?? {},
-      sections: response?.sections ?? {},
-      fields: response?.fields ?? {},
-    });
+      .catch(() => null)
+      .then(response => {
+        if (!signal?.aborted) setState({
+          loading: false,
+          moduleVisible: response?.moduleVisible === true,
+          isOwner: response?.isOwner === true,
+          permissions: response?.permissions ?? {},
+          sections: response?.sections ?? {},
+          fields: response?.fields ?? {},
+        });
+      });
   }, [enabled, patientId, orthoCaseId]);
 
   useEffect(() => {

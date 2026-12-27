@@ -443,7 +443,7 @@ export function parseLabTeeth(raw: string | null | undefined, defaultRole: LabTo
 
   const map: LabToothMap = {};
   // إزالة أي زوائد ونصوص إضافية
-  const clean = raw.replace(/[\[\]]/g, "").trim();
+  const clean = raw.replace(/[[\]]/g, "").trim();
   if (!clean) return {};
 
   // تقسيم حسب الفواصل أو المسافات

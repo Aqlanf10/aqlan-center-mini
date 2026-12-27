@@ -34,7 +34,7 @@
 
 import type { Role } from "../roles";
 import type { DoctorPermissions } from "../doctor-permissions";
-import { AI_TOOL_ALIAS_TO_CANONICAL, AI_TOOL_POLICIES } from "./policy";
+import { AI_TOOL_ALIAS_TO_CANONICAL } from "./policy";
 
 export interface AiToolApiMatrixEntry {
   /** الاسم الكانوني للأداة. */

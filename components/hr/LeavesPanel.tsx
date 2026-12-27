@@ -89,8 +89,8 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
 
   useLayoutEffect(() => {
     balanceSelection.current = selectedStaffForBalance;
-    leavesGeneration.current++;
-    balancesGeneration.current++;
+    leavesGeneration.current += 1;
+    balancesGeneration.current += 1;
     setRequests([]);
     setBalances([]);
     setLoading(true);
@@ -100,8 +100,8 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
     alive.current = true;
     return () => {
       alive.current = false;
-      leavesGeneration.current++;
-      balancesGeneration.current++;
+      leavesGeneration.current += 1;
+      balancesGeneration.current += 1;
     };
   }, []);
 
@@ -209,14 +209,14 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
   useEffect(() => {
     void loadLeaves();
     return () => {
-      leavesGeneration.current++;
+      leavesGeneration.current += 1;
     };
   }, [loadLeaves]);
 
   useEffect(() => {
     void loadBalances(selectedStaffForBalance);
     return () => {
-      balancesGeneration.current++;
+      balancesGeneration.current += 1;
     };
   }, [selectedStaffForBalance, loadBalances]);
 
@@ -435,7 +435,7 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
             aria-label="عرض رصيد الموظف"
             onChange={(e) => {
               balanceSelection.current = e.target.value;
-              balancesGeneration.current++;
+              balancesGeneration.current += 1;
               setBalances([]);
               setBalanceError(null);
               setBalancesLoading(Boolean(e.target.value));
@@ -552,7 +552,7 @@ function HrLeavesView({ isAdmin = false }: { isAdmin?: boolean }) {
           aria-label="حالة طلب الإجازة"
           onChange={(e) => {
             filterSelection.current = e.target.value;
-            leavesGeneration.current++;
+            leavesGeneration.current += 1;
             setRequests([]);
             setLoading(true);
             setStatusFilter(e.target.value);

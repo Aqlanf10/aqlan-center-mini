@@ -279,7 +279,7 @@ export const MAX_ANNOUNCEMENTS_COUNT = 200;
 export function sanitizeAnnouncementText(raw: string): string {
   return raw
     // محارف التحكم C0/C1 والفواصل الصفرية ومحارف الاتجاه — بلا استثناء.
-    .replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/[^\t\n\u0020-\u007e\u00a0-\uffff]|[\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
     // وسوم HTML أينما وقعت — «<b>عاجل</b>» تُقرأ «عاجل».
     .replace(/<[^>]*>/g, "")
     // الفراغات المتكررة فراغٌ واحد، والأسطر الفارغة المتتالية سطرٌ واحد.

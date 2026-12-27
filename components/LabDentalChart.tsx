@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   ADULT_FDI_TEETH,
   LAB_TOOTH_ROLE_META,
@@ -13,7 +13,6 @@ import {
   getLabBridgeTeeth,
 } from "@/lib/lab";
 import { toUniversal, toothName } from "@/lib/dental";
-import { Icon } from "./Icon";
 import { DentalArchRow } from "./dental/DentalArchRow";
 import { PERMANENT_UPPER, PERMANENT_LOWER, PRIMARY_UPPER, PRIMARY_LOWER, isValidTooth } from "@/lib/dental";
 
@@ -35,7 +34,6 @@ export function LabDentalChart({
   value,
   onChange,
   readOnly = false,
-  compact = false,
   title = "مخطط الأسنان السريري لطلبات المختبر",
   showSummary = true,
   className = "",
@@ -71,15 +69,16 @@ export function LabDentalChart({
   }>({ active: false, startTooth: null });
 
   // Sync external value changes
-  useEffect(() => {
+  const [previousValue, setPreviousValue] = useState(value);
+  if (value !== previousValue) {
+    setPreviousValue(value);
     if (value !== undefined) {
-      const parsed = typeof value === "string" ? parseLabTeeth(value) : value;
-      setToothMap(parsed);
-      if (Object.keys(parsed).some(code => Number(code) >= 51 && isValidTooth(Number(code)))) {
+      setToothMap(initialMap);
+      if (Object.keys(initialMap).some(code => Number(code) >= 51 && isValidTooth(Number(code)))) {
         setViewMode(current => current === "adult" ? "both" : current);
       }
     }
-  }, [value]);
+  }
 
   const summary = useMemo(() => summarizeLabTeeth(toothMap), [toothMap]);
 
@@ -633,7 +632,6 @@ function ToothCell({
   const isMolar = pos >= 6;
   const isPremolar = pos === 4 || pos === 5;
   const isCanine = pos === 3;
-  const isIncisor = pos === 1 || pos === 2;
 
   // Display label based on numbering system
   const displayLabel = showUniversal ? toUniversal(code) : String(code);

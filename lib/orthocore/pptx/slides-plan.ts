@@ -124,7 +124,6 @@ export function renderObjectivesSlides(ctx: PptxSlideContext): void {
     patient,
     isAr,
     t,
-    syncedProblems,
     addHeaderFooter,
     paginateRows,
   } = ctx;
@@ -377,7 +376,6 @@ export function renderMechanotherapySlides(ctx: PptxSlideContext): void {
     isAr,
     t,
     excludeInternalNotes,
-    tc,
     addHeaderFooter,
   } = ctx;
 

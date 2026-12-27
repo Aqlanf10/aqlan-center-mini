@@ -66,7 +66,7 @@ describe("أرشيف النسخة الكاملة — التحقق قبل أي ل
   });
 
   it("بلا manifest.json (تنزيل مقطوع) ⇒ لا استعادة قاعدة أصلًا", () => {
-    const { tar, key1, key2 } = buildValidArchive();
+    const { key1, key2 } = buildValidArchive();
     const entries = [
       { name: "database.sql", data: Buffer.from("BEGIN;\nSELECT 1;\nCOMMIT;\n") },
     ];

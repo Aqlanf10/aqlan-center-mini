@@ -21,7 +21,6 @@ import { PATIENT_PORTAL_POLICIES_SQL, PATIENT_PORTAL_SECURITY_SQL } from "./pati
 import { STAFF_REVOCATION_KEYS_EXTENSION_MIGRATION } from "./staff-revocation-keys-extension-schema";
 import { STAFF_REVOCATION_GOVERNANCE_KEYS_MIGRATION } from "./staff-revocation-governance-keys-schema";
 import { STAFF_SESSION_LOGOUT_REVOCATIONS_MIGRATION } from "./staff-session-logout-schema";
-import { protectInventoryHistoryForReset } from "./inventory-domain/reset-protection";
 import { readInsuranceJournalEntries } from "./insurance-db";
 import { auditDoctorWrite, DoctorAuditUnavailable } from "./doctor-revocation-delivery";
 import { STAFF_REVOCATION_SQL } from "./staff-revocation-schema";
@@ -35,13 +34,12 @@ import { doctorPermissionRevision, isDoctorPermissionRevision, type DoctorPermis
 import { requireReceptionCollection } from "./reception-collection-scope";
 import { labClinicalEditProblem, sameLabClinicalSnapshot, type LabClinicalSnapshot } from "./lab-clinical-edit";
 import { parseLabTeeth } from "./lab";
-import { readStoredDocumentPhotoAppearance, type DocumentPhotoAppearance } from "./document-photo-appearance";
 import { DOCUMENT_PHOTO_APPEARANCE_SQL } from "./document-photo-appearance-schema";
 import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "./invoiced-service-category-guard";
 import { ORTHO_WORKSPACE_SQL } from "./ortho-workspace-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "./lab-shade-schema";
 import { parseLabShadeSpecification, readLabShadeSpecification, type LabShadeSpecification } from "./lab-shades";
-import { guardLegacyClinicalMaterials, legacyInventoryWriteRefusal } from "./inventory-domain/legacy-write-guard";
+import { guardLegacyClinicalMaterials } from "./inventory-domain/legacy-write-guard";
 import { PLANNED_REBOOK_GENERATION_SQL, PLANNED_REBOOK_BLOCK_REASON_SQL, PLANNED_REBOOK_REASONS, type PlannedRebookBlockReason } from "./planned-visit-rebooking-contract";
 import { counterIdentifierBigintSql } from "./counter-identifier-sql";
 import { PATIENT_APPOINTMENT_HISTORY_SQL } from "./patient-appointment-history-schema";
@@ -82,7 +80,7 @@ import {
   REVERSED_INSTALLMENT_RECOVERY_PURPOSE, parseRecoveryIntent, recoveryIntentFingerprintSource, type RecoveryIntent,
 } from "./reversed-installment-recovery";
 import { walkoutLineClass } from "./checkout-summary";
-import { commissionTimeKey, commissionTimestampIso } from "./commission-time";
+import { commissionTimestampIso } from "./commission-time";
 import { resolveAutomaticLabPrice } from "./lab-order-pricing";
 import { getRuntimePool, resetRuntimePoolForTesting } from "./runtime-pool";
 import { PGlite } from "@electric-sql/pglite";
@@ -92,8 +90,6 @@ import { settingDefinition } from "./settings-definitions";
 import {
   SETTINGS_AUDIT_ENTITY, SETTINGS_AUDIT_RESET, SETTINGS_AUDIT_UPDATE, settingAuditDetails,
 } from "./settings-audit";
-import fs from "node:fs";
-import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { withIsolation, withTransaction } from "./transactions";
 import { DOCTOR_COMMISSION_HISTORY_SQL } from "./commission-history-schema";
@@ -137,18 +133,16 @@ import { LEGACY_ITEM_COVERAGE_CONTEXT_SQL } from "./legacy-treatment-coverage-db
 import { ENDO_STAGE_LABEL } from "./endodontics";
 import { PATIENT_FAMILIES_SQL } from "./patient-families-schema";
 import { LEGACY_BALANCE_ARRANGEMENTS_SQL } from "./legacy-balance-arrangements-schema";
-import { isFamilyRole, type CurrencyBalance, type FamilyDraft, type FamilyRole, type GuarantorDraft } from "./patient-families";
 import { consentAllows, consentStates, parseConsentMode, type ConsentChannel, type ConsentMode, type ConsentSource, type ConsentState } from "./patient-identity";
-import type { Allergy, AsaClass, Answer, MedicalHistoryInput, Medication, VitalsInput } from "./medical-history";
+import type { Allergy, AsaClass, Answer } from "./medical-history";
 import { ALERT_QUESTION_KEYS, deriveAlerts } from "./medical-history";
 import { catalogPriceIn, type ForeignRates } from "./service-pricing";
-import { PATIENT_HAYSTACK_SQL, likeContains, normalizeSearchText, normalizedSql, patientSearchCondition, searchTokens } from "./patient-search";
+import { normalizeSearchText, normalizedSql, patientSearchCondition, searchTokens } from "./patient-search";
 import type { PatientListFilter, PatientListSort } from "./patient-browse";
 import { CHANNELS, SECRET_FIELDS, mergeSecrets, primarySecret, withDefaults as channelConfigWithDefaults, type Channel, type ChannelConfigMap, type ChannelSecrets } from "./messaging-channels";
 import { decryptSecret, encryptSecret } from "./secretbox";
 import type { Referral, ReferralDraft } from "./referrals";
 import { LAB_READINESS_STATUSES, type PatientLabWork } from "./lab-readiness";
-import { AGREEMENT_HISTORY_TABLES, COLLECTION_ATTEMPT_HISTORY_TABLES, PARITY_IMMUTABLE_HISTORY_TABLES, PURCHASE_RESET_FENCE, ProtectedAgreementHistoryError, ProtectedCollectionAttemptHistoryError, ProtectedParityHistoryError, ProtectedPurchaseHistoryError, RESET_SEQUENCES, RESET_WIPE_TABLES } from "./clinic-reset";
 import { classifyImportRows, importSummary, type ImportRow } from "./patient-import";
 import {
   planFromRows, planLegacyImport,
@@ -158,8 +152,6 @@ import {
   DOCUMENT_PREFIX_SETTING, OTHER_KINDS_NUMBERS_SQL, PATIENT_NUMBER_SQL, documentKindOfSetting, documentNumberSql,
 } from "./document-numbers";
 import { auditSnapshot, PATIENT_AUDIT_FIELDS } from "./audit-diff";
-import { patientNumberBackupSql } from "./patient-number-backup-sql";
-import { managedPatientNumberRestoreGuard, patientNumberRestoreGuard } from "./restore/sql.mjs";
 import { currentAuditSource } from "./audit-source";
 import { drawerBreakdown, drawerDifference, hasDifference, type Amounts, type DrawerBreakdown } from "./shift-close";
 import { hasManualCashLine, ManualCashEntryConflictError } from "./manual-cash-entry";
@@ -170,18 +162,11 @@ import {
 import { sslForConnection } from "./db-tls";
 import { allowLocalDemoData } from "./database-scope";
 import {
-  computeAll, isCephLandmarkCode, isCephMeasurementCode, MEASUREMENTS, REQUIRED_LANDMARKS,
+  computeAll, isCephLandmarkCode, MEASUREMENTS, REQUIRED_LANDMARKS,
   summarize, type LandmarkCode, type LandmarkMap,
 } from "./ceph";
 import { toWhatsAppNumber } from "./reminders";
 import type { Visit, VisitStatus } from "./flow";
-import {
-  batchRemaining, deriveBalance, expiryState, stockStatus, validateMovement,
-  type BatchResult, type MovementKind, type StockStatus,
-} from "./inventory";
-import { costNow, issuedCostMinor, movementCostsAtIndexes, type CostedMovement } from "./inventoryCost";
-import { quantityAtoms, QUANTITY_SCALE } from "./inventory-domain/quantities";
-import { proportionalCostMinor } from "./inventory-domain/treatment-cost";
 import { hashPassword, sessionRevocationKey, type SessionPayload } from "./auth";
 import { seedDefaultServices } from "./services-seed";
 import { seedDefaultLabServices } from "./lab-services-seed";
@@ -191,11 +176,6 @@ import {
   parseDoctorPermissions,
   parseDoctorCommissionConfig,
 } from "./doctor-permissions";
-import {
-  OPEN_STATUSES, describeWindow, validateWaitingEntry,
-  type ContactChannel, type ContactEvent, type ContactOutcome,
-  type PreferredShift, type WaitingEntry, type WaitingEntryInput, type Weekday,
-} from "./waiting-list";
 
 
 // Domain module imports (extracted from lib/db.ts)
@@ -3234,13 +3214,6 @@ export async function createStaffUser(input: {
 import { addDays, checkSlot, clinicDateString, nextFreeTime } from "./schedule";
 import type { Appointment, AppointmentStatus } from "./schedule";
 import { buildVisitSuggestions, type VisitSuggestions } from "./visit-suggestions";
-import {
-  STARTER_SERVICES,
-  normalizeCode,
-  validateService,
-  type AppointmentService,
-  type AppointmentServiceInput,
-} from "./appointment-services";
 import {
   allowedSources,
   canTransition,
@@ -8518,7 +8491,7 @@ export async function listSettingHistory(filter: {
 // ─── المالية ─────────────────────────────────────────────────────────────────
 
 import { planInvoiceRevision, planInvoiceCorrection, type CorrectionLineInput } from "./invoice-correction";
-import { CURRENCIES, CLINIC_BASE_CURRENCY, FinancialCurrencyIntegrityError, MINOR_UNITS, formatMoney, isCurrency, parseAmount, toInputAmount, patientBalancesByCurrency, requireCurrency, settlementTargetCurrency, settlePaymentMinor, toBaseAmount, toCurrencyPaymentLikes, type Currency, type DocumentCurrencyRef, type OpeningByCurrency, type PaymentLike } from "./money";
+import { CURRENCIES, CLINIC_BASE_CURRENCY, FinancialCurrencyIntegrityError, MINOR_UNITS, formatMoney, isCurrency, toInputAmount, patientBalancesByCurrency, requireCurrency, settlementTargetCurrency, settlePaymentMinor, toBaseAmount, toCurrencyPaymentLikes, type Currency, type DocumentCurrencyRef, type OpeningByCurrency, type PaymentLike } from "./money";
 
 export interface Service {
   id: number;
@@ -10949,14 +10922,6 @@ function validateIdempotencyKey(key: string | null | undefined): string | null {
   return key;
 }
 
-/** هل الخطأ انتهاك قيد فريد باسمٍ معيّن؟ (PostgreSQL code 23505) */
-function isUniqueViolation(error: unknown, constraint: string): boolean {
-  return Boolean(
-    error && typeof error === "object" && (error as { code?: string }).code === "23505"
-    && (error as { constraint?: string }).constraint === constraint,
-  );
-}
-
 /** رصيد المريض: الفواتير والدفعات معًا، لأن الرقم لا يُقرأ من أحدهما وحده. */
 export async function patientLedger(patientId: number): Promise<{
   invoices: Invoice[]; payments: Payment[];
@@ -11025,7 +10990,6 @@ export { MINOR_UNITS };
 // ─── الجهات والمصروفات ───────────────────────────────────────────────────────
 
 import type { ExpenseCategory, PartyKind } from "./expenses";
-import { partyStatementTotals, type PartyCurrencyTotals } from "./party-statement";
 import { readStatementHistoricalAgreements, StatementHistoricalDetailsError, type HistoricalStatementAgreement } from "./statement-historical-details";
 
 export interface Party {
@@ -12503,7 +12467,7 @@ export async function settleLabOrdersBatch(input: {
 
 import {
   buildCaseOverrideResolver, commissionForPatientAtEventTime, resolvePolicyForShare, summarizeCommissions,
-  type CommissionDetailLine, type CommissionInvoice, type ServiceRateFinding,
+  type CommissionInvoice,
 } from "./commission";
 import { FULL_RATE_BP } from "./materialRate";
 import { invoiceNet } from "./money";
@@ -14300,11 +14264,7 @@ import {
   type ExecutiveKpis,
   type PartyDueRow,
 } from "./executive";
-import { foreignCurrencies, translatePosition, type FxTranslation } from "./fx";
 import {
-  BANK_ACCOUNT,
-  CASH_ACCOUNT,
-  CURRENCY_CLEARING_ACCOUNT,
   cashDifferenceEntry,
   expenseEntry,
   getAccountName,
@@ -15388,8 +15348,8 @@ import {
   type BillingClassification, type OutsideContractDecision,
 } from "./billing-classification";
 import {
-  DEFAULT_VISIT_MINUTES, normalizeBillingRule, normalizeSessionCount, plannedVisitTitle,
-  priceForSession, sessionPriceNote, suggestVisitMinutes,
+  DEFAULT_VISIT_MINUTES, plannedVisitTitle,
+  priceForSession, sessionPriceNote,
   labWorkForCategory, sortTimeline,
   type BillingRule, type PlannedVisitStatus, type TimelineEvent,
 } from "./workflow";
@@ -21988,7 +21948,7 @@ export async function closeReferral(input: {
 // ─── (CASE-MODEL-1) الحالات التخصصية وقائمة المشاكل وترتيب بنود الخطة ─────────────────────
 
 import {
-  CASE_TERMINAL, DEPENDENCY_REQUIREMENT_LABEL, canMoveCase, isDependencyMet, wouldCreateCycle,
+  CASE_TERMINAL, canMoveCase, isDependencyMet, wouldCreateCycle,
   type CaseDraft, type CaseStatus as SpecialtyCaseStatus, type DependencyDraft, type ProblemDraft, type ProblemStatus,
 } from "./cases";
 

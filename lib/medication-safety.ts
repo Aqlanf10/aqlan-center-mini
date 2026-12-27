@@ -5,7 +5,7 @@
  * يمنع الأخطاء الطبية ويقترح البدائل الآمنة فوراً أثناء كتابة الوصفة.
  */
 
-import { parseMedicalAlerts, type MedicalRiskAlert } from "./patient";
+import { parseMedicalAlerts } from "./patient";
 
 export type SafetySeverity = "critical" | "warning" | "info";
 

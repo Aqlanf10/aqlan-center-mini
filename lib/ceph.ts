@@ -1080,8 +1080,6 @@ export function generateCephExpertDiagnosis(
   const sna = get("SNA");
   const snb = get("SNB");
   const conv = get("CONV");
-  const convAngle = get("CONV_ANGLE");
-  const abPlane = get("AB_PLANE");
   const u1naA = get("U1NA_A");
   const u1sn = get("U1SN");
 
@@ -1221,7 +1219,6 @@ export function generateCephExpertDiagnosis(
   const l1nbA = get("L1NB_A");
   const impa = get("IMPA");
   const inter = get("INTER");
-  const u1Apog = get("U1_APOG");
 
   let upperIncisor: "normal" | "proclined" | "retroclined" = "normal";
   if (u1naA != null) {

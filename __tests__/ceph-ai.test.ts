@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CEPH_SCHOOLS, computeAll, generateCephExpertDiagnosis, getClinicalInterpretation, getSeverityStars,
   LANDMARKS, MEASUREMENTS, measure, suggestDiagnosis, suggestLandmarks,
-  type LandmarkCode, type LandmarkMap, type Pt,
+  type LandmarkMap, type Pt,
 } from "../lib/ceph";
 
 const img = (x: number, y: number): Pt => ({ x, y: -y });

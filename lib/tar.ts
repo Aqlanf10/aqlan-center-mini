@@ -76,9 +76,9 @@ export function tarEnd(): Uint8Array {
  */
 export function safeEntryName(text: string, fallback: string): string {
   const cleaned = text
-    .replace(/[\/\\]/g, "-")
+    .replace(/[/\\]/g, "-")
     .replace(/\.{2,}/g, ".")
-    .replace(/[\x00-\x1f]/g, "")
+    .replace(/[^\u0020-\uffff]/g, "")
     .trim();
   return cleaned || fallback;
 }

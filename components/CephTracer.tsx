@@ -1181,7 +1181,6 @@ export function CephTracer({
               className="relative cursor-crosshair"
               style={{ width: natural ? natural.w * zoom : 640, height: natural ? natural.h * zoom : 480 }}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={`/api/documents/${analysis.documentId}`}
                 alt="الشععة السيفالومترية"
@@ -1418,7 +1417,6 @@ export function CephTracer({
               }}
             >
               <div className="relative h-36 w-36 overflow-hidden rounded-full border-2 border-slate-900 bg-slate-950 shadow-2xl ring-4 ring-purple-500/30">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={`/api/documents/${analysis.documentId}`}
                   alt="Magnified Ceph Loupe"

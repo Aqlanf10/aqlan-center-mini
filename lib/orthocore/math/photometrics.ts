@@ -248,7 +248,6 @@ export function computePhotoMetrics(
 
   if (mode === 'profile') {
     const G = px('G');
-    const Pn = px('Pn');
     const Col = px('Col');
     const Sn = px('Sn');
     const Ls = px('Ls');
@@ -761,11 +760,8 @@ export function computePhotoMetrics(
   // intraoral_upper or intraoral_lower (Occlusal Arch Analysis)
   const IncMid = px('IncMid');
   const PalMid = px('PalMid');
-  const IncEdge = px('IncEdge');
   const C3R = px('C3R');
   const C3L = px('C3L');
-  const P4R = px('P4R');
-  const P4L = px('P4L');
   const M6R = px('M6R');
   const M6L = px('M6L');
 

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   CHIEF_COMPLAINTS,
-  CHECKIN_MEDICAL_QUESTIONS,
   validateCheckinInput,
   serializeCheckinAlerts,
   buildCheckinVisitNote,

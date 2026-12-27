@@ -6,7 +6,6 @@
 process.env.USE_LOCAL_DB = "true";
 
 import { processAssistantQuery } from "../lib/assistant-engine";
-import { executeAiTool, findToolByNameOrAlias } from "../lib/ai-tools/registry";
 import type { AiToolContext } from "../lib/ai-tools/types";
 
 const context: AiToolContext = {

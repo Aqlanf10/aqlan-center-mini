@@ -307,7 +307,7 @@ function validateOutgoingFile(
  */
 export function sanitizeFileName(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? "";
-  const cleaned = base.replace(/[\u0000-\u001f<>:"|?*]/g, "").trim();
+  const cleaned = base.replace(/[^\u0020-\uffff]|[<>:"|?*]/g, "").trim();
   if (!cleaned) return "";
   return cleaned.length > MAX_FILE_NAME_LENGTH
     ? cleaned.slice(cleaned.length - MAX_FILE_NAME_LENGTH) : cleaned;
