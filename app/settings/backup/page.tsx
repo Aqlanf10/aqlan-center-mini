@@ -18,10 +18,24 @@ interface BackupRecord {
   deletionProtection: "only-verified" | "latest-verified" | "external-anchor" | "not-found" | null;
 }
 
+interface RestoreDrillVerificationSummary {
+  patients: number;
+  appointments: number;
+  invoices: number;
+  payments: number;
+  patientDocuments: number;
+  expenseAttachments: number;
+  prescriptions: number;
+  auditLog: number;
+  currenciesSeen: string[];
+  migrationsApplied: number;
+}
+
 interface RestoreDrillSummary {
   backupId: string;
   requestedAt: string;
   completedAt: string | null;
+  triggerType?: "manual" | "scheduled";
   status: "running" | "restored" | "failed";
   targetEnvironment: "staging" | "test";
   archiveSha256: string;
@@ -30,6 +44,21 @@ interface RestoreDrillSummary {
   durationMs: number | null;
   readyForCutover: boolean;
   errorCode: string | null;
+  verificationSummary?: RestoreDrillVerificationSummary | null;
+}
+
+interface RestoreDrillFreshness {
+  status: "fresh" | "due" | "overdue" | "failed" | "never-tested" | "no-verified-backup";
+  reason: string;
+  maxAgeDays: number;
+  needsDrill: boolean;
+  lastSuccessAt: string | null;
+  lastSuccessBackupId: string | null;
+  ageHours: number | null;
+  daysSinceLastSuccess: number | null;
+  nextDueAt: string | null;
+  latestVerifiedBackupId: string | null;
+  latestVerifiedBackupTested: boolean;
 }
 
 interface BackupPayload {
@@ -42,7 +71,9 @@ interface BackupPayload {
     available: boolean;
     targetEnvironment: "staging" | "test" | null;
     reason: string | null;
+    freshness?: RestoreDrillFreshness | null;
     lastDrill: RestoreDrillSummary | null;
+    history?: RestoreDrillSummary[];
   };
   status?: {
     lastSuccess?: {
@@ -51,6 +82,23 @@ interface BackupPayload {
       archiveBytes: number;
     } | null;
   };
+}
+
+function freshnessBadge(status: RestoreDrillFreshness["status"]): { label: string; className: string } {
+  switch (status) {
+    case "fresh":
+      return { label: "حديث ✓", className: "bg-emerald-100 text-emerald-800 border border-emerald-200" };
+    case "due":
+      return { label: "مستحق للاختبار", className: "bg-amber-100 text-amber-900 border border-amber-200" };
+    case "overdue":
+      return { label: "متأخر — يلزم اختبار", className: "bg-red-100 text-red-800 border border-red-200" };
+    case "failed":
+      return { label: "فشل آخر اختبار", className: "bg-red-100 text-red-800 border border-red-200" };
+    case "never-tested":
+      return { label: "لم يُختبر بعد", className: "bg-amber-100 text-amber-900 border border-amber-200" };
+    default:
+      return { label: "بانتظار نسخة Verified", className: "bg-slate-100 text-slate-700 border border-slate-200" };
+  }
 }
 
 function sizeText(bytes: number): string {
@@ -280,22 +328,156 @@ export default function BackupRecoveryPage() {
         </section>
       ) : null}
 
-      <section className={`mb-4 rounded-2xl border p-4 ${data?.restore.available ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
-        <h2 className="text-sm font-black">Restore Drill</h2>
-        {data?.restore.available ? (
-          <p className="mt-1 text-xs text-emerald-900">
-            الهدف المعزول جاهز ({data.restore.targetEnvironment}). يمكنك اختبار أي نسخة قبل قرار التحويل للإنتاج.
-          </p>
-        ) : (
-          <p className="mt-1 text-xs text-amber-900">{restoreReasonText(data?.restore.reason ?? null)}</p>
-        )}
-        {data?.restore.lastDrill ? (
-          <div className="mt-3 rounded-xl bg-white/80 p-3 text-xs">
-            <strong>آخر اختبار:</strong> {data.restore.lastDrill.status === "restored" ? NUMBERING_CUTOVER_MESSAGE : data.restore.lastDrill.status}
-            {" · "}{data.restore.lastDrill.documentsVerified} مستند متحقق
-            {" · "}{data.restore.lastDrill.tablesCount} جدول
-            {typeof data.restore.lastDrill.durationMs === "number" ? ` · ${(data.restore.lastDrill.durationMs / 1000).toFixed(1)} ث` : ""}
+      <section
+        data-testid="restore-drill-card"
+        className={`mb-4 rounded-2xl border p-4 ${data?.restore.available ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-black text-navy-950">اختبار الاستعادة الدوري — Restore Drill</h2>
+              {data?.restore.freshness ? (
+                <span
+                  data-testid="restore-drill-freshness-badge"
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-black ${freshnessBadge(data.restore.freshness.status).className}`}
+                >
+                  {freshnessBadge(data.restore.freshness.status).label}
+                </span>
+              ) : null}
+            </div>
+            {data?.restore.available ? (
+              <p className="mt-1 text-xs text-emerald-900">
+                الهدف المعزول جاهز ({data.restore.targetEnvironment}). يمكنك اختبار أي نسخة قبل قرار التحويل للإنتاج.
+              </p>
+            ) : (
+              <p className="mt-1 text-xs text-amber-900">{restoreReasonText(data?.restore.reason ?? null)}</p>
+            )}
+            {data?.restore.freshness ? (
+              <p className="mt-1 text-[11px] text-slate-700">
+                الدورية المعتمدة: كل {data.restore.freshness.maxAgeDays} أيام
+                {data.restore.freshness.latestVerifiedBackupId
+                  ? ` · أحدث نسخة Verified: ${data.restore.freshness.latestVerifiedBackupTested ? "مختبرة ✓" : "لم تُختبر بعد"}`
+                  : ""}
+                {data.restore.freshness.nextDueAt
+                  ? ` · الاستحقاق القادم: ${new Date(data.restore.freshness.nextDueAt).toLocaleDateString("ar-YE")}`
+                  : ""}
+              </p>
+            ) : null}
           </div>
+          {canManageBackup && data?.restore.available && data.history[0] ? (
+            <button
+              type="button"
+              data-testid="restore-drill-latest-btn"
+              disabled={busy !== null}
+              onClick={() => {
+                setRestoreTarget(data.history[0]);
+                setDeleteTarget(null);
+              }}
+              className="rounded-xl bg-navy-950 px-3.5 py-2 text-xs font-black text-white disabled:opacity-50"
+            >
+              اختبار أحدث نسخة الآن
+            </button>
+          ) : null}
+        </div>
+
+        {data?.restore.lastDrill ? (
+          <div className="mt-3 rounded-xl bg-white/85 p-3 text-xs">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <strong>آخر اختبار:</strong>
+              <span>
+                {data.restore.lastDrill.status === "restored" ? NUMBERING_CUTOVER_MESSAGE : data.restore.lastDrill.status}
+              </span>
+              <span>· {data.restore.lastDrill.triggerType === "scheduled" ? "مجدول" : "يدوي"}</span>
+              <span>· {data.restore.lastDrill.documentsVerified} مستند متحقق</span>
+              <span>· {data.restore.lastDrill.tablesCount} جدول</span>
+              {typeof data.restore.lastDrill.durationMs === "number"
+                ? <span>· {(data.restore.lastDrill.durationMs / 1000).toFixed(1)} ث</span>
+                : null}
+            </div>
+            {data.restore.lastDrill.verificationSummary ? (
+              <div
+                data-testid="restore-drill-verification-summary"
+                className="mt-2 flex flex-wrap gap-1.5 text-[11px] text-slate-700"
+              >
+                <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-bold">
+                  المرضى: {data.restore.lastDrill.verificationSummary.patients}
+                </span>
+                <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-bold">
+                  المواعيد: {data.restore.lastDrill.verificationSummary.appointments}
+                </span>
+                <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-bold">
+                  الفواتير: {data.restore.lastDrill.verificationSummary.invoices}
+                </span>
+                <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-bold">
+                  الدفعات: {data.restore.lastDrill.verificationSummary.payments}
+                </span>
+                <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-bold">
+                  المستندات: {data.restore.lastDrill.verificationSummary.patientDocuments + data.restore.lastDrill.verificationSummary.expenseAttachments}
+                </span>
+                <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-bold">
+                  التدقيق: {data.restore.lastDrill.verificationSummary.auditLog}
+                </span>
+                {data.restore.lastDrill.verificationSummary.currenciesSeen.length > 0 ? (
+                  <span className="rounded-lg bg-emerald-100 px-2 py-0.5 font-bold text-emerald-900" dir="ltr">
+                    {data.restore.lastDrill.verificationSummary.currenciesSeen.join(" / ")}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {data?.restore.history && data.restore.history.length > 0 ? (
+          <details className="mt-3 rounded-xl bg-white/85 p-3 text-xs" data-testid="restore-drill-history">
+            <summary className="cursor-pointer font-black text-navy-950">
+              سجل اختبارات الاستعادة الدورية ({data.restore.history.length})
+            </summary>
+            <div className="mt-2 overflow-x-auto">
+              <table className="w-full text-right text-[11px]">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500">
+                    <th className="py-1.5 pl-2 font-bold">التاريخ</th>
+                    <th className="py-1.5 pl-2 font-bold">النوع</th>
+                    <th className="py-1.5 pl-2 font-bold">الحالة</th>
+                    <th className="py-1.5 pl-2 font-bold">المستندات / الجداول</th>
+                    <th className="py-1.5 font-bold">النسخة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.restore.history.map((entry) => (
+                    <tr key={`${entry.backupId}-${entry.requestedAt}`} className="border-b border-slate-100 last:border-0">
+                      <td className="py-1.5 pl-2 whitespace-nowrap text-slate-700">
+                        {new Date(entry.completedAt ?? entry.requestedAt).toLocaleString("ar-YE")}
+                      </td>
+                      <td className="py-1.5 pl-2 whitespace-nowrap text-slate-600">
+                        {entry.triggerType === "scheduled" ? "مجدول" : "يدوي"}
+                      </td>
+                      <td className="py-1.5 pl-2 whitespace-nowrap">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                            entry.status === "restored"
+                              ? "bg-emerald-50 text-emerald-700"
+                              : entry.status === "failed"
+                                ? "bg-red-50 text-red-700"
+                                : "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          {entry.status === "restored" ? "نجح (معزول)" : entry.status === "failed" ? "فشل" : "جارٍ"}
+                        </span>
+                      </td>
+                      <td className="py-1.5 pl-2 whitespace-nowrap text-slate-700">
+                        {entry.documentsVerified} مستند · {entry.tablesCount} جدول
+                        {typeof entry.durationMs === "number" ? ` · ${(entry.durationMs / 1000).toFixed(1)} ث` : ""}
+                      </td>
+                      <td className="py-1.5 font-mono text-[10px] text-slate-500" dir="ltr">
+                        {entry.archiveSha256.slice(0, 12)}…
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
         ) : null}
       </section>
 

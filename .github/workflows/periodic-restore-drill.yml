@@ -1,0 +1,87 @@
+name: Periodic Backup Restore Drill
+
+on:
+  schedule:
+    # Weekly automated isolated PostgreSQL 18 restore drill (Sunday 02:00 UTC)
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: periodic-restore-drill-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  periodic_restore_drill:
+    name: Automated PostgreSQL 18 Periodic Restore Drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: aqlan_p1_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/aqlan_center_ci?sslmode=disable
+      TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/aqlan_p1_test?sslmode=disable
+      SESSION_SECRET: ci-placeholder-secret-0123456789abcdef
+      CLINIC_TIME_ZONE: Asia/Aden
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Verify isolated PostgreSQL 18 server version
+        run: |
+          node --input-type=module <<'NODE'
+          import { Client } from 'pg';
+          const u = new URL(process.env.TEST_DATABASE_URL);
+          if (u.hostname !== '127.0.0.1' || u.port !== '5432') {
+            throw new Error('Unexpected PostgreSQL target for periodic restore drill');
+          }
+          const c = new Client({ connectionString: u.toString(), ssl: false });
+          await c.connect();
+          try {
+            const r = await c.query('SHOW server_version_num');
+            if (Math.floor(Number(r.rows[0].server_version_num) / 10000) !== 18) {
+              throw new Error('PostgreSQL 18 required');
+            }
+          } finally {
+            await c.end();
+          }
+          NODE
+
+      - name: Run synthetic end-to-end periodic restore drill
+        run: npm run backup:drill:periodic -- --mode synthetic --report-dir .restore-drill-reports
+
+      - name: Upload periodic restore drill evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: periodic-restore-drill-evidence
+          path: .restore-drill-reports/
+          if-no-files-found: error
+          retention-days: 30

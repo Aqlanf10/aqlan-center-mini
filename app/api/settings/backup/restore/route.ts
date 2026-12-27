@@ -86,6 +86,7 @@ export async function POST(request: Request) {
     backupDir,
     backupId,
     actor: auth.session.username,
+    triggerType: "manual",
   });
 
   if (result.ok) {
@@ -99,6 +100,8 @@ export async function POST(request: Request) {
       tablesCount: result.tablesCount,
       durationMs: result.durationMs,
       targetEnvironment: result.targetEnvironment,
+      triggerType: result.triggerType,
+      verificationSummary: result.verificationSummary,
     }, 200);
   }
 
@@ -110,6 +113,7 @@ export async function POST(request: Request) {
     "production-collision": "هدف الاستعادة يطابق قاعدة الإنتاج؛ تم الرفض بنيويًا.",
     "backup-not-found": "النسخة غير موجودة أو لم تعد Verified ومتاحة.",
     "archive-integrity-mismatch": "فشل تحقق سلامة الأرشيف؛ لم تُلمس قاعدة الاستعادة.",
+    "drill-in-progress": "اختبار استعادة آخر قيد التشغيل حاليًا — انتظر اكتماله ثم أعد المحاولة.",
     "restore-failed": "فشل Restore Drill على الهدف المعزول. لم تُستعد بيانات فوق Production.",
   };
   const unavailable = [
@@ -119,7 +123,14 @@ export async function POST(request: Request) {
     "target-not-dedicated",
     "production-collision",
   ].includes(result.reason);
-  const status = result.reason === "backup-not-found" ? 404 : unavailable ? 503 : 500;
+  const status =
+    result.reason === "drill-in-progress"
+      ? 409
+      : result.reason === "backup-not-found"
+        ? 404
+        : unavailable
+          ? 503
+          : 500;
   return noStore({ ok: false, reason: result.reason, message: messages[result.reason] }, status);
 }
 
