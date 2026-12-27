@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { decryptSecret, encryptSecret, maskKey } from "../lib/secretbox";
 import {
   OpenAiCompatibleAdapter,

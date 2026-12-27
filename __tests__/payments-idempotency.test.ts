@@ -78,7 +78,7 @@ describe("idempotency الدفعات", () => {
 
   it("نفس المفتاح بمحتوى مختلف ⇒ تعارض idempotency_conflict لا replay لعملية مختلفة (P1-FIX-4)", async () => {
     const key = "idem-delta-0004";
-    const first = await recordPayment(payment(2000, { idempotencyKey: key }));
+    await recordPayment(payment(2000, { idempotencyKey: key }));
     // «إعادة إرسال» بمبلغ مغاير: المفتاح مرتبط ببصمة الطلب الكانونية —
     // عملية مختلفة ⇒ 409 تعارض، ولا يُعاد سند العملية الأولى كأنه طلبها.
     const conflict = await recordPayment(payment(9999, { idempotencyKey: key }));

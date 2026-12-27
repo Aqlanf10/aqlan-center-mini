@@ -4,7 +4,7 @@ import {
   interpret, isCephLandmarkCode, lateralOffset, LANDMARKS, MEASUREMENTS, measure,
   missingFor, OPTIONAL_LANDMARKS, pixelsToMm, REQUIRED_LANDMARKS, round1,
   suggestDiagnosis, summarize, zScore,
-  type LandmarkCode, type LandmarkMap, type MeasurementDef, type Pt,
+  type LandmarkMap, type MeasurementDef, type Pt,
 } from "../lib/ceph";
 
 /**

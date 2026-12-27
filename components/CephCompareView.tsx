@@ -70,7 +70,7 @@ export function CephCompareView({ first, second, patientName }: {
   const [superimpose, setSuperimpose] = useState<SuperimposeResponse | null>(null);
   const [overlayError, setOverlayError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [showOverlay, setShowOverlay] = useState(true);
+  const [showOverlay] = useState(true);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const [imageSize, setImageSize] = useState<{ w: number; h: number } | null>(null);
 
@@ -169,7 +169,6 @@ export function CephCompareView({ first, second, patientName }: {
           ) : (
             <div className="mt-3">
               <div className="relative mx-auto max-w-[720px] overflow-hidden rounded-xl border border-slate-200 bg-slate-950">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   ref={imageRef}
                   src={`/api/documents/${superimpose.before.documentId}`}

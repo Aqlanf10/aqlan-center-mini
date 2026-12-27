@@ -10,9 +10,7 @@ import { canViewFinancialReports, isAdmin } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import {
-  buildBatchSettlementNote,
   detectLabAppointmentMismatches,
-  reconcileLabStatement,
   type ReconcileOrderItem,
 } from "@/lib/lab-reconciliation";
 import { LAB_BALANCE_VIEW, projectLabBalanceOverview } from "@/lib/lab-balance-overview";

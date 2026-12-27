@@ -230,7 +230,6 @@ describe("HR Financial Lifecycle and Payroll on PostgreSQL 18", () => {
 
   it("refuses disbursement without an open cashier shift", async () => {
     const period = await getOrCreatePayrollPeriod("2026-10", adminSession);
-    const pool = getPool();
     const calculated = await calculatePayrollRun(period.id,"YER",adminSession);
     const run = await approvePayrollRun(calculated.id,adminSession);
     const items = await listPayrollItems(run.id);

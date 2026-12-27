@@ -10,7 +10,7 @@ import {
   listContracts,
   type CreateContractInput,
 } from "@/lib/hr-contracts-attendance";
-import type { HrContractKind, HrContractStatus } from "@/lib/hr-contracts-attendance-shared";
+import type { HrContractStatus } from "@/lib/hr-contracts-attendance-shared";
 
 export const dynamic = "force-dynamic";
 

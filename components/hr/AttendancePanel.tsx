@@ -65,7 +65,7 @@ export function HrAttendancePanel({ isAdmin = false }: { isAdmin?: boolean }) {
     alive.current = true;
     return () => {
       alive.current = false;
-      readSequence.current++;
+      readSequence.current += 1;
     };
   }, []);
   const [statusFilter, setStatusFilter] = useState("");
@@ -146,7 +146,7 @@ export function HrAttendancePanel({ isAdmin = false }: { isAdmin?: boolean }) {
     setRecords([]);
     setLoading(true);
     return () => {
-      readSequence.current++;
+      readSequence.current += 1;
     };
   }, [loadAttendance]);
 

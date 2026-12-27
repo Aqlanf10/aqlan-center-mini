@@ -18,7 +18,7 @@ import type {
   FallbackChatResult,
 } from "./types";
 import { getProviderAdapter, hasAdapterOwnedHeader, validateOpenAiEndpointConfiguration } from "./adapters";
-import type { AiChatMessage, AiChatOptions, AiTestOutcome } from "../ai";
+import type { AiChatOptions, AiTestOutcome } from "../ai";
 
 // ─── 1. استرجاع المزودين وتكوين المزود الأساسي ───────────────────────────────
 

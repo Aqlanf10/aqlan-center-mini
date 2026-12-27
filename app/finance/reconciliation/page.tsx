@@ -7,7 +7,7 @@ import { CLINIC_ZONE_FALLBACK, resolveClinicZone } from "@/lib/clinicZone";
 import { useSession } from "@/components/SessionProvider";
 import { PageHeader } from "@/components/PageHeader";
 import { financeLinks } from "@/components/financeLinks";
-import { canHandleMoney, isAdmin } from "@/lib/roles";
+import { canHandleMoney } from "@/lib/roles";
 import type { ShiftReadState } from "@/components/finance/FinanceKpis";
 import { ShiftCloseStatus } from "@/components/finance/ShiftCloseStatus";
 
@@ -44,7 +44,6 @@ export default function ReconciliationPage() {
   const canMutate = canHandleMoney(session?.role);
   const [openShift, setOpenShift] = useState<OpenShiftData | null>(null);
   const [shifts, setShifts] = useState<CashierShift[]>([]);
-  const [baseCurrency, setBaseCurrency] = useState<Currency>("YER");
   const [clinicTimeZone, setClinicTimeZone] = useState(CLINIC_ZONE_FALLBACK);
   const [storedShiftReadState, setShiftReadState] = useState<ShiftReadState>("loading");
   const [shiftReadPrincipal, setShiftReadPrincipal] = useState(principalKey);
@@ -97,7 +96,6 @@ export default function ReconciliationPage() {
       shiftRequest.current.context = context;
       setOpenShift(data.openShift);
       setShifts(data.shifts || []);
-      setBaseCurrency(data.baseCurrency || "YER");
       setClinicTimeZone(resolveClinicZone(typeof data.clinicTimeZone === "string" ? data.clinicTimeZone : null));
       setError(null);
       shiftRequest.current.ready = true;

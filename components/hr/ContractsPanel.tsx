@@ -82,7 +82,7 @@ export function HrContractsPanel({ session, pendingSave, saveAdmission, mountSav
   const navigation = useHrNavigation();
   const [selectedStaff, setSelectedStaff] = useHrStaffSelection();
   const alive = useRef(false), readSequence = useRef(0), detailSequence = useRef(0);
-  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; readSequence.current++; detailSequence.current++; }; }, []);
+  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; readSequence.current += 1; detailSequence.current += 1; }; }, []);
   const saveAdmissionLease = useRef<ContractSaveAdmissionLease | undefined>(undefined);
   useLayoutEffect(() => {
     const lease = mountSaveAdmission(saveAdmission);
@@ -187,8 +187,8 @@ export function HrContractsPanel({ session, pendingSave, saveAdmission, mountSav
     } finally {
       if (alive.current && sequence === readSequence.current) setLoading(false);
     }
-  }, [statusFilter, kindFilter, selectedStaff, refreshTrigger]);
-  useLayoutEffect(() => { setContracts([]); setLoading(true); return () => { readSequence.current++; }; }, [loadContracts]);
+  }, [statusFilter, kindFilter, selectedStaff]);
+  useLayoutEffect(() => { setContracts([]); setLoading(true); return () => { readSequence.current += 1; }; }, [loadContracts, refreshTrigger]);
 
   const loadStaff = useCallback(async () => {
     try {
@@ -205,7 +205,7 @@ export function HrContractsPanel({ session, pendingSave, saveAdmission, mountSav
   useEffect(() => {
     void loadContracts();
     void loadStaff();
-  }, [loadContracts, loadStaff]);
+  }, [loadContracts, loadStaff, refreshTrigger]);
 
   const readDetails = useCallback(async (id: string) => {
     if (!alive.current) return;
@@ -228,7 +228,7 @@ export function HrContractsPanel({ session, pendingSave, saveAdmission, mountSav
     else void readDetails(id);
   };
   const closeDetails = () => {
-    detailSequence.current++; setSelectedContract(null); setContractDetails(null);
+    detailSequence.current += 1; setSelectedContract(null); setContractDetails(null);
     if (navigation) navigation.selectContract("");
   };
   useEffect(() => {

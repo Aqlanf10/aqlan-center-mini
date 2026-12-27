@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { addDays } from "../../lib/schedule";
 import { normalizeArabic } from "../../lib/agent/arabic-normalizer";
 import { sanitizeLlmProposedArguments } from "../../lib/agent/llm-grounding-guard";
-import { classifyGeneralConversationCategory, tryHandleGeneralConversation } from "../../lib/agent/general-conversational-ai";
+import { tryHandleGeneralConversation } from "../../lib/agent/general-conversational-ai";
 import { classifySuperAgentClause } from "../../lib/agent/super-agent";
 import { getDefaultPrivateAiConfig } from "../../lib/ai-private-config";
 import { callLocalLlmWithTools, probeLocalLlm } from "../../lib/local-llm/client";

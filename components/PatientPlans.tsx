@@ -15,7 +15,6 @@ import {
   CURRENCY_LABEL,
   CURRENCY_SHORT,
   formatMoney,
-  parseAmount,
   toInputAmount,
   type Currency,
 } from "@/lib/money";

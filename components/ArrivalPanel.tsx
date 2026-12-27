@@ -31,22 +31,26 @@ export function ArrivalPanel({ patientId, onClose }: { patientId: number; onClos
   const [targets, setTargets] = useState<LedgerTargets | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const response = await fetch(`/api/patients/${patientId}/arrival-panel`, { cache: "no-store" });
+  const load = useCallback((signal?: AbortSignal) => {
+    return fetch(`/api/patients/${patientId}/arrival-panel`, { cache: "no-store", signal }).then(async response => {
       const payload = await response.json().catch(() => null);
+      if (signal?.aborted) return;
       if (!response.ok) {
         setError(payload?.message ?? "تعذّر تحميل لوحة الوصول.");
         return;
       }
       setPanel(payload as ArrivalPanelData);
       setError(null);
-    } catch {
-      setError("تعذّر الاتصال بالخادم.");
-    }
+    }).catch(() => {
+      if (!signal?.aborted) setError("تعذّر الاتصال بالخادم.");
+    });
   }, [patientId]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   /* أهداف نافذة التحصيل (الفواتير المفتوحة وخطط الاتفاق) من كشف الحساب القائم — عند فتح التحصيل فقط. */
   const openCollect = async (suggestion: ArrivalSuggestion | null) => {

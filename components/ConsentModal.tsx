@@ -8,7 +8,6 @@ import {
   FileText,
   PenTool,
   AlertTriangle,
-  CheckCircle2,
   X,
   RotateCcw,
   Save,
@@ -18,7 +17,6 @@ import {
 import {
   CONSENT_TEMPLATES,
   getConsentTemplate,
-  type ConsentTemplate,
 } from "@/lib/consent-templates";
 
 interface ConsentModalProps {

@@ -282,7 +282,7 @@ export default function FlowBoard() {
     [shown],
   );
   const dayDoctors = useMemo(() => doctorsOfDay(visits, canViewAppointments ? expected : [], doctorList), [visits, expected, doctorList, canViewAppointments]);
-  const freeChair = useMemo(() => firstFreeChair(CHAIR_COUNT, visits), [visits]);
+  const freeChair = useMemo(() => firstFreeChair(CHAIR_COUNT, visits), [CHAIR_COUNT, visits]);
   /* الساعة الآن HH:MM من نفس `now` الذي تتقدّم به بقية الأرقام — فلا ساعتان على شاشة. */
   const arrivals = useMemo(
     () => expectedArrivals(

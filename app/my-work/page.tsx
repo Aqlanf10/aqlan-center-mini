@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { DoctorDailyScheduleCard } from "@/components/DoctorDailyScheduleCard";
 import { PageHeader } from "@/components/PageHeader";
 import { useSessionActions } from "@/components/SessionProvider";
@@ -71,23 +71,20 @@ export default function MyWorkPage() {
     !(typeof session.doctorPartyId === "number" && session.doctorPartyId > 0);
   const canLoadClinicalWork = ready && Boolean(session) && !unlinkedAdmin;
 
-  const load = useCallback(async () => {
+  useEffect(() => {
     if (!canLoadClinicalWork) return;
-    try {
-      const response = await fetch("/api/referrals/mine", { cache: "no-store" });
+    const controller = new AbortController();
+    void fetch("/api/referrals/mine", { cache: "no-store", signal: controller.signal }).then(async response => {
       const payload = await response.json().catch(() => null) as (Feed & { message?: string }) | null;
+      if (controller.signal.aborted) return;
       if (!response.ok || !payload) { setError(payload?.message ?? "تعذّر تحميل عملك السريري."); return; }
       setFeed({ toMe: payload.toMe ?? [], sentOpen: payload.sentOpen ?? [], returnedToMe: payload.returnedToMe ?? [] });
       setError(null);
-    } catch {
-      setError("تعذّر الاتصال بالخادم.");
-    }
+    }).catch(() => {
+      if (!controller.signal.aborted) setError("تعذّر الاتصال بالخادم.");
+    });
+    return () => controller.abort();
   }, [canLoadClinicalWork]);
-
-  useEffect(() => {
-    if (!canLoadClinicalWork) return;
-    void load();
-  }, [canLoadClinicalWork, load]);
 
   const visibleFeed = canLoadClinicalWork ? feed : null;
   const visibleError = canLoadClinicalWork ? error : null;

@@ -104,7 +104,7 @@ const INTERNAL = ["تسجيل اتفاق تاريخي", "أُضيف إلى ال�
 
 async function printPdf(name: string) {
   const opened = await openPrint("admin");
-  const { context, page } = opened;
+  const { page } = opened;
   expect(opened.status).toBe(200);
   const sheet = page.locator(".statement-sheet"); await sheet.waitFor();
   await page.evaluate(async () => { await document.fonts.ready; });

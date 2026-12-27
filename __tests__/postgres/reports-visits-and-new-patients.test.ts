@@ -18,7 +18,6 @@ const { buildReport, parseFilters } = reports;
 async function q<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
   return (await getPool().query(sql, params)).rows as T[];
 }
-const TZ = "Asia/Aden";
 const at = (date: string, time = "10:00") => `${date} ${time}+03`;
 function filters(report: string, from: string, to: string) {
   return parseFilters(new URLSearchParams({ report, preset: "custom", from, to }), to);

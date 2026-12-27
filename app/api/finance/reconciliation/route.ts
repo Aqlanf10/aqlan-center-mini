@@ -5,7 +5,7 @@ import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/sta
 import { canViewFinancialReports } from "@/lib/roles";
 import { type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
 
-export async function GET(req: NextRequest) {
+export async function GET(_req: NextRequest) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "غير مصرح." }, { status: 401 });
   // P1: reconcile 30 historical shifts and clinic-wide cash/expense totals are administrative data.

@@ -6,7 +6,6 @@
  * الاستقبال ويضمن وصول التنبيهات الطبية الحرجة لكرسي الطبيب فوراً.
  */
 
-import { samePhone } from "./duplicates";
 import type { Gender } from "./patient";
 
 export type ChiefComplaintId =

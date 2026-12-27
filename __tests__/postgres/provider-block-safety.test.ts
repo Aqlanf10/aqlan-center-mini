@@ -32,7 +32,6 @@ const { evaluateCapacity, loadCapacityContext } = await import("../../lib/capaci
  */
 
 const DATE = "2026-10-05";
-const actor = { actor: "اختبار", actorRole: "admin" };
 
 let providerId = 0;
 let serviceId = 0;

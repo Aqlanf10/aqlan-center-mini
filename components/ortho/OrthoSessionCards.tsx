@@ -92,7 +92,7 @@ export function NextAppointmentCard({
   const [booked] = form.field<{ date: string; time: string; doctorName: string } | null>("booked", null);
   // The card survives Back/success, but a captured form command must not.
   // Retained draft values alone cannot distinguish two separate form openings.
-  const bookingView = useMemo(() => makeViewLease(), [booking, form.draft]);
+  const bookingView = useMemo(() => ({ booking, draft: form.draft, lease: makeViewLease() }), [booking, form.draft]).lease;
   useLayoutEffect(() => {
     if (booking) bookingView.activate(); else bookingView.retire();
     return () => { bookingView.retire(); };

@@ -37,7 +37,6 @@ const MAGIC = Buffer.from("AQLANENC1", "utf8");
 /** إصدار التغليف — بايت واحد بعد السحر. */
 const FORMAT_VERSION = 1;
 const IV_BYTES = 12;
-const KEY_BYTES = 32;
 /** أطول ترويسة يمكن أن يقرأها فاحص الصيغة قبل البيانات. */
 export const ENVELOPE_HEADER_BYTES = MAGIC.length + 1 + IV_BYTES + 16;
 

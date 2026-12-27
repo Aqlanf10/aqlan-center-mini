@@ -7,7 +7,6 @@ import {
   Share2,
   Columns,
   SplitSquareVertical,
-  Check,
 } from "lucide-react";
 
 interface BeforeAfterSliderProps {
@@ -37,7 +36,6 @@ export function BeforeAfterSlider({
 }: BeforeAfterSliderProps) {
   const [sliderPos, setSliderPos] = useState<number>(50);
   const [viewMode, setViewMode] = useState<"slider" | "side_by_side">("slider");
-  const [copiedLink, setCopiedLink] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isDragging = useRef<boolean>(false);

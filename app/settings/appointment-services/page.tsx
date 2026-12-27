@@ -705,8 +705,7 @@ export default function AppointmentServicesPage() {
   const [editor, setEditor] = useState<{ id: number | null; form: ServiceForm } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    const result = await fetchServices();
+  const load = useCallback(() => fetchServices().then(result => {
     if (!result.ok) {
       /* ٤٠٣ ليست شاشةً بيضاء: تُقال الرسالة العربية التي جاءت من الخادم. */
       setLoadError(result.message);
@@ -716,7 +715,7 @@ export default function AppointmentServicesPage() {
     setLoadError(null);
     setServices(result.services);
     setChairs(result.chairs);
-  }, []);
+  }), []);
 
   useEffect(() => {
     if (!canAccess) return;

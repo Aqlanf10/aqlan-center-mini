@@ -349,7 +349,6 @@ function FileBubble({ id, name, mime, size, mine }: {
     return (
       <div className="space-y-1.5">
         <a href={href} target="_blank" rel="noopener" title={label}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={href}
             alt={label}

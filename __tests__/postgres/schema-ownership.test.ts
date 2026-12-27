@@ -209,17 +209,6 @@ async function dropIsolatedDatabase(name: string): Promise<void> {
   }
 }
 
-async function resetPublic(url: string): Promise<void> {
-  const client = new Client({ connectionString: url, ssl: false });
-  await client.connect();
-  try {
-    await client.query("DROP SCHEMA IF EXISTS public CASCADE");
-    await client.query("CREATE SCHEMA public");
-  } finally {
-    await client.end();
-  }
-}
-
 async function migrateThrough(url: string, count: number): Promise<void> {
   const files = await loadMigrationFiles();
   const pool = new Pool({ connectionString: url, ssl: false });

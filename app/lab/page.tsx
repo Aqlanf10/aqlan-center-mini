@@ -11,12 +11,11 @@ import { useClinicName, useSetting } from "@/components/SettingsProvider";
 import { useSession } from "@/components/SessionProvider";
 import { isAdmin } from "@/lib/roles";
 import { isLabDispatchPrintRole } from "@/lib/lab-dispatch-print-role";
-import { CLINIC_BASE_CURRENCY, CURRENCIES, CURRENCY_LABEL, CURRENCY_SHORT, formatAmount, isCurrency, toInputAmount, type Currency } from "@/lib/money";
+import { CLINIC_BASE_CURRENCY, CURRENCIES, CURRENCY_LABEL, formatAmount, isCurrency, toInputAmount, type Currency } from "@/lib/money";
 import { friendlyDateLong, toWhatsAppNumber } from "@/lib/reminders";
 import { addDays, clinicDateString } from "@/lib/schedule";
 import {
   LAB_FILTER_LABEL,
-  LAB_STATUS_LABEL,
   WORK_TYPES,
   labToothInputProblem,
   daysLate,
@@ -34,7 +33,6 @@ import {
   LAB_TOOTH_ROLE_META,
   labPricingQuantity,
   parseLabTeeth,
-  summarizeLabTeeth,
 } from "@/lib/lab";
 import { PageHeader, StatCard as Stat } from "@/components/PageHeader";
 import { LabDentalChart } from "@/components/LabDentalChart";

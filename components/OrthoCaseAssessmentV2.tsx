@@ -33,7 +33,7 @@ export function OrthoCaseAssessmentV2(props: OrthoCaseAssessmentV2Props) {
   return <Workspace key={`${props.patientId}:${props.orthoCaseId}:${props.clinicalCaseId ?? "unresolved"}:${authority}`} {...props} />;
 }
 function Workspace({ patientId, orthoCaseId, clinicalCaseId, lifetime, sectionView }: OrthoCaseAssessmentV2Props) {
-  const owner = useMemo(() => ({ active: false }), [lifetime?.identity]);
+  const owner = useMemo(() => ({ identity: lifetime?.identity, active: false }), [lifetime?.identity]);
   useLayoutEffect(() => { owner.active = true; return () => { owner.active = false; }; }, [owner]);
   const latest = useRef(lifetime);
   useLayoutEffect(() => { latest.current = lifetime; }, [lifetime]);

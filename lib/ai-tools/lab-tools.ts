@@ -4,7 +4,7 @@
 
 import { listLabOrders } from "../db";
 import type { LabOrder } from "../lab";
-import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable, ActionButton } from "./types";
+import type { AiToolContext, ToolExecutionResult, KpiCard, StructuredTable } from "./types";
 
 /**
  * أداة جلب أوامر وحالات معمل الأسنان المعلقة وقيد الإنجاز

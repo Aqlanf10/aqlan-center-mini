@@ -6,7 +6,7 @@ export const keys = (value: Record<string, unknown>, names: readonly string[]) =
   && names.every(name => Object.prototype.hasOwnProperty.call(value,name));
 export const positiveId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 export const boundedText = (value: unknown, maximum: number): value is string => typeof value === "string"
-  && value.length <= maximum && value.trim().length > 0 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value);
+  && value.length <= maximum && value.trim().length > 0 && !/[^\t\n\r\u0020-\uffff]/.test(value);
 export const assessmentTimestamp = (value: unknown): value is string => typeof value === "string"
   && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 export const assessmentDate = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value)

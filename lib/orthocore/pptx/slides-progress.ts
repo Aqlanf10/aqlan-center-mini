@@ -263,7 +263,6 @@ export function renderRetentionClosingSlides(ctx: PptxSlideContext): void {
   const {
     pptx,
     patient,
-    isAr,
     t,
     excludeInternalNotes,
     clinicTitle,

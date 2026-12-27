@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CLINIC_BASE_CURRENCY, CURRENCIES, CURRENCY_LABEL, formatMoney, isCurrency, type Currency } from "@/lib/money";
+import { CURRENCIES, CURRENCY_LABEL, formatMoney, type Currency } from "@/lib/money";
 import { useClinicName, useSetting } from "@/components/SettingsProvider";
 import { toWhatsAppNumber } from "@/lib/reminders";
 import { PageHeader } from "@/components/PageHeader";
@@ -34,11 +34,8 @@ const BUCKETS: [string, number, number][] = [
 ];
 
 export default function DebtsPage() {
-  // (TD-05) الأساس دستوري من الكود.
-  const baseSetting = CLINIC_BASE_CURRENCY;
   const clinicName = useClinicName();
   const clinicPhone = useSetting("clinic.phone");
-  const [base, setBase] = useState<Currency>(baseSetting);
   const [rows, setRows] = useState<DebtRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +48,6 @@ export default function DebtsPage() {
       const payload = await response.json();
       if (!response.ok) throw new Error(payload?.message ?? "تعذّر التحميل.");
       setRows(payload.rows as DebtRow[]);
-      if (isCurrency(payload.baseCurrency)) setBase(payload.baseCurrency);
       setError(null);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "تعذّر التحميل.");

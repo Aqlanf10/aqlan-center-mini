@@ -1,16 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
-import { Icon } from "@/components/Icon";
 import { LabPricingReportModal } from "@/components/LabPricingReportModal";
 import { type Currency, CURRENCIES, CURRENCY_LABEL, CURRENCY_SHORT, formatAmount, parseAmount, toInputAmount } from "@/lib/money";
 import {
   type LabPricingRule,
   type LabService,
   type LabServiceCategory,
-  type LabToothScope,
   LAB_SERVICE_CATEGORY_META,
   LAB_TOOTH_SCOPE_META,
 } from "@/lib/lab";
@@ -1501,7 +1498,7 @@ export default function LabPricingPage() {
             </div>
 
             <div className="mt-4 max-h-[60vh] overflow-y-auto space-y-3">
-              {serviceHistoryRules.map((hr, idx) => {
+              {serviceHistoryRules.map((hr) => {
                 const status = getRuleStatus(hr);
                 return (
                   <div

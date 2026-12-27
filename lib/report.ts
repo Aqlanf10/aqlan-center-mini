@@ -1,4 +1,4 @@
-import { minutesSince, type Visit } from "./flow";
+import { type Visit } from "./flow";
 import { dayLoad, occupiesChair, type Appointment } from "./schedule";
 
 /**

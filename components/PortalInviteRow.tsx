@@ -1,9 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore, useState } from "react";
 import { useSetting } from "@/components/SettingsProvider";
 import { portalInvite } from "@/lib/portalInvite";
 import { toWhatsAppNumber } from "@/lib/reminders";
+
+// The origin is fixed for the lifetime of this document.
+const subscribeToOrigin = () => () => {};
 
 /**
  * صفُّ بوّابة المريض في ملفّه: عنوانُها، وزرٌّ يُرسلها إلى جواله.
@@ -28,9 +31,8 @@ export function PortalInviteRow(
    * فـ`window` لا وجود له في التصيير على الخادم، وقراءتُه مباشرةً تُسقط الصفحة
    * كلَّها — ملفُّ مريضٍ لا يُفتح لأجل صفٍّ فيه.
    */
-  const [origin, setOrigin] = useState<string | null>(null);
+  const origin = useSyncExternalStore(subscribeToOrigin, () => window.location.origin, () => null);
   const [copied, setCopied] = useState(false);
-  useEffect(() => { setOrigin(window.location.origin); }, []);
 
   const invite = portalInvite({
     origin, clinicName: clinicName || "المركز", patientNumber,
