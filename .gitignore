@@ -21,6 +21,7 @@ backups/
 
 # Generated, allowlisted dependency security evidence
 .dependency-audit/
+.restore-drill-reports/
 
 # أوزان النماذج اللغوية المحلية الكبيرة ومخرجات التدريب — لا تُرفع إلى GitHub أبدًا
 *.gguf

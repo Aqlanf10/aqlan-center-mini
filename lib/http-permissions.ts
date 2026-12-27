@@ -146,6 +146,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/finance/reconciliation": { GET: ["admin", "accountant"] },
   "/api/finance/report": { GET: ["admin", "doctor", "accountant"] },
   "/api/health": { GET: PUBLIC },
+  "/api/internal/backup/restore-drill": { POST: INTERNAL },
   "/api/internal/backup/run": { POST: INTERNAL },
   "/api/internal/reminders/run": { POST: INTERNAL },
   "/api/internal/trial-balance/run": { POST: INTERNAL },
