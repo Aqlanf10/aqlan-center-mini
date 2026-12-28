@@ -80,22 +80,22 @@ jobs:
           NODE
 
       - name: Run synthetic end-to-end periodic restore drill
-        run: npm run backup:drill:periodic -- --mode synthetic --report-dir .restore-drill-reports
+        run: npm run backup:drill:periodic -- --mode synthetic --report-dir restore-drill-evidence
 
       - name: Verify independent synthetic owner-proof recovery
         run: |
           set -o pipefail
-          mkdir -p .restore-drill-reports
+          mkdir -p restore-drill-evidence
           docker run --rm --network none --user postgres \
             --volume "$GITHUB_WORKSPACE:/repo:ro" postgres:18-alpine \
             sh /repo/scripts/verify-owner-proof-recovery.sh \
-            | tee .restore-drill-reports/owner-proof-recovery.txt
+            | tee restore-drill-evidence/owner-proof-recovery.txt
 
       - name: Upload periodic restore drill evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: periodic-restore-drill-evidence
-          path: .restore-drill-reports/
+          path: restore-drill-evidence/
           if-no-files-found: error
           retention-days: 30
