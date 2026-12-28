@@ -3,6 +3,7 @@ import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
   confirmBookingRequest,
+  BookingPatientSelectionError,
   findUserByUsername,
   rejectBookingRequest,
   existingPatientForBookingRequest,
@@ -59,6 +60,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!(await hasLiveStaffRolePermission(session, "canCreateAppointments"))) {
         return staffRolePermissionDenied(session.role, "canCreateAppointments");
       }
+      if (!(await hasLiveStaffRolePermission(session, "canViewPatients"))) {
+        return staffRolePermissionDenied(session.role, "canViewPatients");
+      }
+      const selectedPatientId = source.selectedPatientId;
+      if (selectedPatientId !== undefined && selectedPatientId !== null
+          && (typeof selectedPatientId !== "number" || !Number.isSafeInteger(selectedPatientId) || selectedPatientId <= 0)) {
+        return NextResponse.json({ message: "ملف المريض غير صالح." }, { status: 400 });
+      }
+      const canAddPatient = await hasLiveStaffRolePermission(session, "canAddPatient");
       const date = typeof source.date === "string" ? source.date : "";
       const time = typeof source.time === "string" ? source.time : "";
       const durationMinutes = Number(source.durationMinutes ?? 30);
@@ -84,22 +94,29 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         ? source.overrideReason.trim().slice(0, 300) : "";
       /* التجاوز يُلتقط هنا ليُسجَّل بعد نجاح الكتابة — لا يُهمل كما كان. */
       const overrideState: { verdict: CapacityVerdict | null } = { verdict: null };
+      let creationDenied = false;
       const result = await writeAppointmentInDay({
         date,
         judge: async (sameDay, client) => {
+          const patientId = await existingPatientForBookingRequest(id, client, selectedPatientId);
+          if (patientId === null && !canAddPatient) {
+            creationDenied = true;
+            return { ok: false as const, conflict: {} };
+          }
           const judged = await judgeBookingInDay({
             sameDay, client, date, time, durationMinutes, service,
             context: capacityContext, canOverride, overrideReason,
             // (P2-3) مريضٌ قائم بهاتف الطلب لا يُحجز فوق موعده.
-            patientId: await existingPatientForBookingRequest(id, client),
+            patientId,
           });
           if (!judged.ok) return { ok: false as const, conflict: judged.conflict };
           if (judged.overridden) overrideState.verdict = judged.verdict;
           return { ok: true as const };
         },
-        commit: (client) => confirmBookingRequest({ id, date, time, durationMinutes }, client),
+        commit: (client) => confirmBookingRequest({ id, date, time, durationMinutes, selectedPatientId }, client),
       });
       if (!result.ok) {
+        if (creationDenied) return staffRolePermissionDenied(session.role, "canAddPatient");
         return NextResponse.json(result.conflict, { status: 409 });
       }
       const confirmed = result.value;
@@ -119,7 +136,15 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     }
 
     return NextResponse.json({ message: "إجراء غير معروف." }, { status: 400 });
-  } catch {
+  } catch (error) {
+    if (error instanceof BookingPatientSelectionError) {
+      return NextResponse.json({
+        code: error.code,
+        message: error.code === "booking_already_handled" ? "الطلب عولج سلفًا."
+          : "تحقّق من هوية المريض واختر الملف الصحيح أو ملفًا جديدًا بعد التأكد.",
+        candidates: error.candidates,
+      }, { status: 409, headers: { "Cache-Control": "private, no-store" } });
+    }
     return NextResponse.json({ message: "تعذّر تنفيذ الإجراء. أعد المحاولة." }, { status: 500 });
   }
 }

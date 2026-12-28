@@ -5263,7 +5263,7 @@ export async function listOrthoActivePatientIds(): Promise<number[]> {
 
 // ─── طلبات الحجز ─────────────────────────────────────────────────────────────
 
-import type { BookingRequest, BookingRequestInput, BookingRequestStatus, PreferredPeriod } from "./booking";
+import type { BookingRequest, BookingRequestInput, BookingRequestStatus, PreferredPeriod, BookingPatientCandidate } from "./booking";
 
 interface BookingRequestRow {
   id: number;
@@ -5353,30 +5353,44 @@ export async function rejectBookingRequest(id: number): Promise<BookingRequest |
   return rows[0] ? toBookingRequest(rows[0]) : null;
 }
 
-/**
- * يحوّل طلبًا إلى موعد مؤكّد في معاملة واحدة.
- *
- * ثلاث كتابات مرتبطة: مريض (إن كان جديدًا)، وموعد، وإغلاق الطلب. تنفيذها متتابعة بلا
- * معاملة يترك — عند انقطاع بين الثانية والثالثة — موعدًا محجوزًا وطلبًا ما زال يبدو
- * معلّقًا، فتؤكّده الاستقبال مرة ثانية ويصير للمريض موعدان.
- *
- * البحث عن المريض بالرقم لا بالاسم: «عبدالله محمد» و«عبد الله محمد» شخص واحد بسجلّين،
- * والرقم هو المُعرّف الوحيد الذي يكتبه المريض بنفسه.
- */
-/**
- * (P2-3) المريض القائم الذي سيُنسب إليه طلب الحجز عند تأكيده — بالقاعدة نفسها
- * (رقم الهاتف بصيغه) — ليُفحص تداخل مواعيده قبل الحجز. `null` = مريضٌ جديد.
- */
-export async function existingPatientForBookingRequest(id: number, client?: DbClient): Promise<number | null> {
+/** The request and any matched contact files are locked in the booking transaction.
+ * Never infer identity from a phone, even when only one file currently matches. */
+export class BookingPatientSelectionError extends Error {
+  constructor(readonly candidates: BookingPatientCandidate[], readonly code: "patient_selection_required" | "patient_selection_invalid" | "booking_already_handled") {
+    super(code);
+  }
+}
+
+async function resolveBookingPatient(
+  phone: string, selectedPatientId: number | null | undefined, runner: Pick<DbClient, "query">,
+): Promise<number | null> {
+  const { rows } = await runner.query<{ id: number; patient_number: string; full_name: string }>(
+    `SELECT id, patient_number, full_name FROM patients
+      WHERE phone = ANY($1::text[]) OR alt_phone = ANY($1::text[])
+      ORDER BY id FOR SHARE`,
+    [phoneLookupForms(phone)],
+  );
+  const candidates = rows.map(row => ({ id: row.id, patientNumber: row.patient_number, fullName: row.full_name }));
+  // Explicit null is a staff-verified new file; undefined keeps the zero-match legacy path.
+  if (selectedPatientId === null) return null;
+  if (selectedPatientId !== undefined) {
+    if (candidates.some(candidate => candidate.id === selectedPatientId)) return selectedPatientId;
+    throw new BookingPatientSelectionError(candidates, "patient_selection_invalid");
+  }
+  if (candidates.length) throw new BookingPatientSelectionError(candidates, "patient_selection_required");
+  return null;
+}
+
+export async function existingPatientForBookingRequest(
+  id: number, client?: DbClient, selectedPatientId?: number | null,
+): Promise<number | null> {
   await ensureSchema();
   const runner = client ?? getPool();
-  const { rows } = await runner.query<{ phone: string }>(`SELECT phone FROM booking_requests WHERE id = $1`, [id]);
-  if (!rows[0]) return null;
-  const { rows: existing } = await runner.query<{ id: number }>(
-    `SELECT id FROM patients WHERE phone = ANY($1::text[]) ORDER BY id LIMIT 1`,
-    [phoneLookupForms(rows[0].phone)],
+  const { rows } = await runner.query<{ phone: string }>(
+    `SELECT phone FROM booking_requests WHERE id = $1 AND status = 'new' FOR UPDATE`, [id],
   );
-  return existing[0]?.id ?? null;
+  if (!rows[0]) throw new BookingPatientSelectionError([], "booking_already_handled");
+  return resolveBookingPatient(rows[0].phone, selectedPatientId, runner);
 }
 
 export async function confirmBookingRequest(
@@ -5385,6 +5399,7 @@ export async function confirmBookingRequest(
     date: string;
     time: string;
     durationMinutes: number;
+    selectedPatientId?: number | null;
   },
   runOn?: DbClient,
 ): Promise<{ appointmentId: number; patientId: number } | null> {
@@ -5413,12 +5428,8 @@ export async function confirmBookingRequest(
   if (!requests[0]) return null;
   const request = requests[0];
 
-  const { rows: existing } = await client.query<{ id: number }>(
-    `SELECT id FROM patients WHERE phone = ANY($1::text[]) ORDER BY id LIMIT 1`,
-    [phoneLookupForms(request.phone)],
-  );
-  let patientId = existing[0]?.id;
-  if (!patientId) {
+  let patientId = await resolveBookingPatient(request.phone, input.selectedPatientId, client);
+  if (patientId === null) {
     await client.query(PATIENT_CREATE_SHARED_LOCK_SQL);
     const numberSql = await resolvePatientNumberSql(client);
     const { rows: created } = await client.query<{ id: number }>(
