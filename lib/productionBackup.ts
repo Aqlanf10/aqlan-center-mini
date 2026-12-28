@@ -192,6 +192,7 @@ export async function* productionBackupBlocksWithClient(
     const pgVersion = options.pgVersion ?? await readPostgresVersion(client);
     yield* fullBackupBlocks({
       source: client,
+      documentsDir,
       appCommitSha: options.appCommitSha,
       pgVersion,
       readDocument: (storageKey) => readDocumentWithRealpathGuard(storageKey, documentsDir),

@@ -39,6 +39,7 @@ export const AUDIT_EXEMPT: Readonly<Record<string, string>> = {
   "POST /api/expenses/quote": "معاينة حساب سند صرف — لا يكتب شيئًا.",
   "POST /api/finance/fx": "إعادة التقييم لا تكتب شيئًا: الدفتر بعملاته الأصلية (native_ledger) أو الفترة مقفلة.",
   "POST /api/settings/messaging/test": "اختبار القناة: نتيجته تُحفظ على القناة نفسها (last_test_at/ok/message).",
+  "POST /api/internal/backup/restore-drill": "اختبار استعادة دوري معزول على هدف staging/test فقط بلا كتابة على قاعدة الإنتاج — يُسجَّل في restore-drill-history.json الدائم.",
   "POST /api/internal/backup/run": "منظومة النسخ الاحتياطي مجمّدة بقرار المالك (TD-08A مؤجل) — لها سجل تشغيلها الخاص؛ تدقيقها في audit_log يُراجع مع TD-08A.",
   "POST /api/settings/backup/run": "منظومة النسخ مجمّدة بقرار المالك (TD-08A) — تُراجع معها.",
   "POST /api/settings/backup/config": "منظومة النسخ مجمّدة بقرار المالك (TD-08A) — تُراجع معها.",

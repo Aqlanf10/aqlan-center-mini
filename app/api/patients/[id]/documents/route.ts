@@ -242,6 +242,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       sizeBytes: stored.sizeBytes,
       sha256: stored.sha256,
       storageKey: stored.key,
+      fileBytes: bytes,
       note,
       takenOn,
       uploadedBy: session.username,
