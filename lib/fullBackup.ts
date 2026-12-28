@@ -4,7 +4,11 @@ import { mkdtemp, open, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { backupSnapshotSqlLines, ensureSchema, getPool, type Queryable } from "./db";
-import { readFileByKey } from "./files";
+import {
+  acquireBackupStorageLease,
+  readFileByKey,
+  releaseBackupStorageLease,
+} from "./files";
 import { tarEnd, tarHeader, tarPadding } from "./tar";
 import { parseLoginPhotoAsset } from "./login-photo";
 
@@ -75,6 +79,12 @@ export interface FullBackupOptions {
    * يمرّر قارئًا يفحص احتواء realpath قبل القراءة (لا symlink يخرج من الدليل).
    */
   readDocument?: (storageKey: string) => Promise<Buffer | null>;
+  /** مجلد المستندات الصريح لعقد الحماية المشترك عبر العمليات (الافتراضي DOCUMENTS_DIR). */
+  documentsDir?: string | null;
+  /** مدة صلاحية عقد القراءة القابل للتجديد (اختياري؛ مفيد للاختبارات الحتمية). */
+  leaseTtlMs?: number;
+  /** فاصل نبض تجديد عقد القراءة (اختياري؛ الافتراضي ثلث TTL). */
+  leaseRenewIntervalMs?: number;
 }
 
 /**
@@ -218,13 +228,18 @@ async function captureSnapshotDefault(stage: string): Promise<BackupSnapshot> {
 async function* renderArchiveBlocks(
   snapshot: BackupSnapshot,
   options: Pick<FullBackupOptions, "appCommitSha" | "pgVersion" | "readDocument">,
+  backupLease: import("./files").BackupStorageLease,
 ): AsyncGenerator<Uint8Array> {
+  backupLease.assertHealthy();
+  await backupLease.renew();
   const now = new Date();
   yield tarHeader("database.sql", snapshot.sqlSize, now);
   for await (const chunk of createReadStream(snapshot.sqlPath)) yield chunk as Buffer;
   yield tarPadding(snapshot.sqlSize);
 
   for (const document of snapshot.documents) {
+    backupLease.assertHealthy();
+    await backupLease.renew();
     const bytes = options.readDocument
       ? await options.readDocument(document.storage_key)
       : await readFileByKey(document.storage_key);
@@ -236,6 +251,10 @@ async function* renderArchiveBlocks(
     yield bytes;
     yield tarPadding(bytes.length);
   }
+
+  // لا نكتب manifest.json أبدًا إذا فقد عقد حماية النسخة الاحتياطية صحته أثناء البث.
+  backupLease.assertHealthy();
+  await backupLease.renew();
 
   // يُكتب أخيرًا: التنزيل المقطوع لا يستطيع التنكر كنسخة كاملة.
   // أجسام فيزيقية فريدة حصرًا: المفتاح والبصمة والحجم — بلا عناوين ولا
@@ -286,12 +305,20 @@ export async function* fullBackupBlocks(
     await rm(stage, { recursive: true, force: true }).catch(() => {});
     throw new Error("Unsafe backup temporary path");
   }
+  let backupLease: import("./files").BackupStorageLease | null = null;
   try {
+    backupLease = await acquireBackupStorageLease({
+      label: "full-backup",
+      documentsDir: options.documentsDir,
+      ttlMs: options.leaseTtlMs,
+      renewIntervalMs: options.leaseRenewIntervalMs,
+    });
     const snapshot = source
       ? await captureSnapshotFromSource(source, stage)
       : await captureSnapshotDefault(stage);
-    yield* renderArchiveBlocks(snapshot, options);
+    yield* renderArchiveBlocks(snapshot, options, backupLease);
   } finally {
+    await releaseBackupStorageLease(backupLease);
     await rm(stage, { recursive: true, force: true });
   }
 }

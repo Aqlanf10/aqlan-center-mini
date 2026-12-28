@@ -1,4 +1,5 @@
 import { readStoredDocumentPhotoAppearance, type DocumentPhotoAppearance } from "../document-photo-appearance";
+import { lockStorageKeyForReferenceWrite } from "../storage-key-lock";
 import { withTransaction } from "../transactions";
 import type { DocumentKind } from "../storage";
 import { toMinor, dateText, ensureSchema, getPool, insertAuditRow, type DbClient } from "../db";
@@ -245,6 +246,7 @@ export async function recordDocument(input: {
   sizeBytes: number;
   sha256: string;
   storageKey: string;
+  fileBytes?: Buffer | null;
   note: string | null;
   takenOn: string | null;
   uploadedBy: string;
@@ -259,6 +261,7 @@ export async function recordDocument(input: {
   await ensureSchema();
   return withTransaction(getPool(), async (client) => {
     await validateDocumentAssociations(input, client);
+    await lockStorageKeyForReferenceWrite(client, input.storageKey, input.fileBytes);
     const { rows } = await client.query<DocumentRow>(
       `INSERT INTO patient_documents
          (patient_id, visit_id, kind, title, mime_type, size_bytes, sha256, storage_key,

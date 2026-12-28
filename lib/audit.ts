@@ -78,7 +78,7 @@ export type AuditAction =
   /* (CHAIR-1) إقرار الجاهزية للكرسي، وتجاوز الطوارئ بسببٍ مكتوب، وتأجيل الدفع عند الشبّاك. */
   | "visit.clear" | "visit.clearance_bypass" | "visit.payment_deferred"
   | "visit.reception_handoff_completed"
-  | "document.upload" | "document.remove" | "document.appearance.save" | "document.classify"
+  | "document.upload" | "document.remove" | "document.restore" | "document.permanent_purge_pending" | "document.permanent_purge" | "document.permanent_purge_failed" | "document.appearance.save" | "document.classify"
   /* (P3-6) مرفق سند صرف — صورة إيصال أو فاتورة مورّد. */
   | "expense.attachment"
   | "document.upload.rejected_signature"
@@ -328,6 +328,10 @@ export const AUDIT_LABEL: Record<AuditAction, string> = {
   "expense.attachment": "إرفاق إيصال بسند صرف",
   "document.upload.rejected_signature": "رفع مرفوض — بصمة المحتوى لا تطابق النوع",
   "document.remove": "إخفاء مستند",
+  "document.restore": "استعادة مستند أو صورة من سلة المحذوفات",
+  "document.permanent_purge_pending": "تعليق حذف نهائي لمستند بانتظار إزالة الملف من القرص",
+  "document.permanent_purge": "حذف نهائي آمن لمستند أو صورة من سلة المالك",
+  "document.permanent_purge_failed": "تعذّر الحذف النهائي الآمن لمستند من سلة المالك",
   "ceph.create": "فتح تحليل سيفالومتري",
   "ceph.update": "تحديث تحليل سيفالومتري",
   "ceph.complete": "اعتماد تحليل سيفالومتري",
@@ -516,6 +520,7 @@ export const SENSITIVE_ACTIONS: AuditAction[] = [
   "user.disable", "doctor.permissions.update", "user.finance-permissions.update", "user.role-permissions.update", "user.module-visibility.update", "user.full-backup-permission.update", "doctor.commission.update",
   "commission.case_override.set", "commission.case_override.void",
   "backup.download", "export.download", "document.reprint",
+  "document.restore", "document.permanent_purge_pending", "document.permanent_purge", "document.permanent_purge_failed",
   "visit.addendum", "visit.clearance_bypass", "ai.settings.update", "ai.provider.save", "ai.provider.delete",
   "owner_identity.enroll", "owner_identity.enroll_rejected", "patient_numbering.activation_blocked",
   "owner_identity.clinician_link", "owner_identity.clinician_unlink", "user.protected_owner.denied",

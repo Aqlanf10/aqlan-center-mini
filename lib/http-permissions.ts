@@ -61,6 +61,7 @@ export const HTTP_PERMISSIONS: Readonly<Record<string, Readonly<Partial<Record<H
   "/api/owner/hr-trash": { GET: ADMIN, POST: ADMIN },
   "/api/owner/self-clinician-binding": { GET: CLINICAL, POST: CLINICAL, DELETE: CLINICAL },
   "/api/owner/trash": { GET: ADMIN, POST: ADMIN },
+  "/api/owner/trash/media-purge": { GET: ADMIN, POST: ADMIN },
   "/api/hr/contracts": { GET: ADMIN, POST: ADMIN },
   "/api/hr/contracts/[id]": { GET: ADMIN, PATCH: ADMIN, POST: ADMIN },
   "/api/hr/schedules": { GET: FRONT_DESK, POST: ADMIN },

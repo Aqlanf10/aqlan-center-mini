@@ -216,6 +216,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     sizeBytes: stored.sizeBytes,
     sha256: stored.sha256,
     storageKey: stored.key,
+    fileBytes: bytes,
     note: `مرفوع من مساحة التقويم المتقدمة — حالة #${caseId}`,
     takenOn: today,
     uploadedBy: session.username,

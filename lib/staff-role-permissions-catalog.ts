@@ -653,6 +653,13 @@ export const OWNER_RESERVED_OPERATIONS: readonly {
     descriptionAr: "مسح البيانات التجريبية والنسخ الكامل ومفاتيح الربط وإثبات المالك محمية للمالك فقط.",
     serverEndpoints: ["POST /api/settings/reset", "GET /api/backup/full", "POST /api/settings/owner-identity"],
   },
+  {
+    key: "owner.trash.media_permanent_purge",
+    titleAr: "الحذف النهائي الآمن للصور والمستندات من سلة المالك",
+    descriptionAr:
+      "الحذف النهائي للملفات غير الضرورية الموجودة في السلة لتحرير المساحة محجوز للمالك الموثّق حصرًا، ومنفصل تمامًا عن صلاحية تنزيل النسخ الاحتياطية (`canDownloadFullBackup`)، مع حظر حذف أي ملف مرتبط بسجل سريري أو تقويم أو محتوى مشترك.",
+    serverEndpoints: ["GET /api/owner/trash/media-purge", "POST /api/owner/trash/media-purge"],
+  },
 ]);
 
 export const CLASSIC_TO_MINI_GAP_NOTES: readonly {
