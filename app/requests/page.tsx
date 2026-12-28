@@ -3,7 +3,7 @@ import { useSession } from "@/components/SessionProvider";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClinicName, useSetting } from "@/components/SettingsProvider";
-import { PERIOD_LABELS, confirmationText, type BookingRequest } from "@/lib/booking";
+import { PERIOD_LABELS, confirmationText, type BookingRequest, type BookingPatientCandidate } from "@/lib/booking";
 import { friendlyDate, friendlyTime, toWhatsAppNumber } from "@/lib/reminders";
 import { minutesSince } from "@/lib/flow";
 import { PageHeader } from "@/components/PageHeader";
@@ -39,7 +39,8 @@ export default function RequestsPage() {
   const session = useSession();
   const canView = session?.effectivePermissions?.canViewAppointments !== false;
   const canEdit = session?.effectivePermissions?.canEditAppointments !== false;
-  const canConfirm = canEdit && session?.effectivePermissions?.canCreateAppointments !== false;
+  const canConfirm = canEdit && session?.effectivePermissions?.canCreateAppointments !== false
+    && session?.effectivePermissions?.canViewPatients !== false;
   const CLINIC_NAME = useClinicName();
   const clinicPhone = useSetting("clinic.phone");
   const [requests, setRequests] = useState<BookingRequest[]>([]);
@@ -48,6 +49,7 @@ export default function RequestsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
+  const [identity, setIdentity] = useState<{ requestId: number; candidates: BookingPatientCandidate[]; selected: number | null | undefined } | null>(null);
   const [date, setDate] = useState(todayLocal());
   const [time, setTime] = useState("10:00");
   const [duration, setDuration] = useState(30);
@@ -78,6 +80,7 @@ export default function RequestsPage() {
 
   const openConfirm = useCallback((request: BookingRequest) => {
     setOpenId(request.id);
+    setIdentity(null);
     setConfirmed(null);
     setError(null);
     setDate(request.preferredDate ?? todayLocal());
@@ -93,10 +96,13 @@ export default function RequestsPage() {
       const response = await fetch(`/api/booking-requests/${request.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "confirm", date, time, durationMinutes: duration }),
+        body: JSON.stringify({ action: "confirm", date, time, durationMinutes: duration, selectedPatientId: identity?.requestId === request.id ? identity.selected : undefined }),
       });
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
+        if (["patient_selection_required", "patient_selection_invalid"].includes(payload?.code) && Array.isArray(payload?.candidates)) {
+          setIdentity({ requestId: request.id, candidates: payload.candidates, selected: undefined });
+        }
         // اقتراح وقت بديل بدل رفض مجرّد: الاستقبال تقول للمريض وقتًا في نفس المكالمة.
         setError([payload?.message, payload?.suggestionMessage].filter(Boolean).join(" ") || "تعذّر التأكيد.");
         if (typeof payload?.suggestion === "string") setTime(payload.suggestion);
@@ -122,7 +128,7 @@ export default function RequestsPage() {
       inFlight.current = false;
       setBusy(false);
     }
-  }, [date, time, duration, load, CLINIC_NAME, clinicPhone]);
+  }, [date, time, duration, identity, load, CLINIC_NAME, clinicPhone]);
 
   const reject = useCallback(async (id: number) => {
     if (inFlight.current) return;
@@ -262,9 +268,28 @@ export default function RequestsPage() {
                       />
                     </label>
                   </div>
+                  {identity?.requestId === request.id ? (
+                    <fieldset className="mt-3 space-y-2 rounded-xl border border-amber-300 bg-white p-3">
+                      <legend className="px-1 text-sm font-bold">تحقّق من هوية المريض واختر ملفه</legend>
+                      {identity.candidates.map(candidate => (
+                        <label key={candidate.id} className="flex items-center gap-2 text-sm">
+                          <input type="radio" name={`booking-patient-${request.id}`} checked={identity.selected === candidate.id}
+                            onChange={() => setIdentity({ ...identity, selected: candidate.id })} disabled={busy} />
+                          <span>{candidate.fullName} · {candidate.patientNumber}</span>
+                        </label>
+                      ))}
+                      {session?.effectivePermissions?.canAddPatient !== false ? (
+                        <label className="flex items-center gap-2 text-sm">
+                          <input type="radio" name={`booking-patient-${request.id}`} checked={identity.selected === null}
+                            onChange={() => setIdentity({ ...identity, selected: null })} disabled={busy} />
+                          <span>مريض جديد (بعد التأكد من عدم وجود ملف له)</span>
+                        </label>
+                      ) : null}
+                    </fieldset>
+                  ) : null}
                   <button
                     onClick={() => confirm(request)}
-                    disabled={busy}
+                    disabled={busy || (identity?.requestId === request.id && identity.selected === undefined)}
                     className="mt-3 w-full rounded-xl bg-brand-orange py-2.5 text-sm font-extrabold text-white disabled:opacity-50"
                   >
                     تأكيد الحجز

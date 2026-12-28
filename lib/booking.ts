@@ -33,6 +33,13 @@ export interface BookingRequest extends BookingRequestInput {
   appointmentId: number | null;
 }
 
+/** Phone numbers identify contacts, not patients. Only administrative identity is shown. */
+export interface BookingPatientCandidate {
+  id: number;
+  patientNumber: string;
+  fullName: string;
+}
+
 export const PERIOD_LABELS: Record<PreferredPeriod, string> = {
   morning: "صباحًا",
   evening: "مساءً",
