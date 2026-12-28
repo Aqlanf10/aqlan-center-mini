@@ -1,4 +1,6 @@
 import { DOCTOR_REVOCATION_SQL } from "./doctor-revocation-schema";
+import { parseLoginPhotoAsset } from "./login-photo";
+import { lockStorageKeyForReferenceWrite } from "./storage-key-lock";
 import {
   sqlExcludeTrashedAppointment,
   sqlExcludeTrashedLabOrder,
@@ -8281,6 +8283,12 @@ export async function saveSettingsAudited(input: {
   mode?: "update" | "reset";
   /** Opt-in for public branding publication: audit failure rolls back settings. */
   transactionalAudit?: boolean;
+  /** Shared storage-key lock & disk materialization/verification guard inside TX. */
+  storageWriteGuard?: {
+    storageKey: string;
+    bytes?: Buffer;
+    verify?: () => Promise<boolean>;
+  };
 }): Promise<SettingsWriteResult> {
   await ensureSchema();
   const keys = Object.keys(input.values);
@@ -8325,6 +8333,29 @@ export async function saveSettingsAudited(input: {
       if (problem) {
         await client.query("ROLLBACK");
         return { ok: false, problem };
+      }
+    }
+
+    // Shared storage-key synchronization for branding login photo asset references:
+    // prevents concurrent physical purge from racing settings reference activation.
+    const rawLoginPhotoAsset = input.values["clinic.login_photo_asset"];
+    const parsedLoginPhotoAsset =
+      typeof rawLoginPhotoAsset === "string" && rawLoginPhotoAsset.trim()
+        ? parseLoginPhotoAsset(rawLoginPhotoAsset.trim())
+        : null;
+    const guardedStorageKey =
+      input.storageWriteGuard?.storageKey || parsedLoginPhotoAsset?.key || null;
+    if (guardedStorageKey) {
+      await lockStorageKeyForReferenceWrite(
+        client,
+        guardedStorageKey,
+        input.storageWriteGuard?.bytes ?? null,
+      );
+      if (input.storageWriteGuard?.verify) {
+        const verified = await input.storageWriteGuard.verify();
+        if (!verified) {
+          throw new Error("LOGIN_PHOTO_STORAGE_INTEGRITY");
+        }
       }
     }
 
@@ -11527,16 +11558,19 @@ const toExpenseAttachment = (row: ExpenseAttachmentRow): ExpenseAttachment => ({
 
 export async function recordExpenseAttachment(input: {
   expenseId: number; title: string; mimeType: string; sizeBytes: number;
-  sha256: string; storageKey: string; uploadedBy: string;
+  sha256: string; storageKey: string; fileBytes?: Buffer | null; uploadedBy: string;
 }): Promise<ExpenseAttachment | null> {
   await ensureSchema();
-  const { rows } = await getPool().query<ExpenseAttachmentRow>(
-    `INSERT INTO expense_attachments (expense_id, title, mime_type, size_bytes, sha256, storage_key, uploaded_by)
-     SELECT $1, $2, $3, $4, $5, $6, $7 WHERE EXISTS (SELECT 1 FROM expenses WHERE id = $1)
-     RETURNING *`,
-    [input.expenseId, input.title, input.mimeType, input.sizeBytes, input.sha256, input.storageKey, input.uploadedBy],
-  );
-  return rows[0] ? toExpenseAttachment(rows[0]) : null;
+  return withTransaction(getPool(), async (client) => {
+    await lockStorageKeyForReferenceWrite(client, input.storageKey, input.fileBytes);
+    const { rows } = await client.query<ExpenseAttachmentRow>(
+      `INSERT INTO expense_attachments (expense_id, title, mime_type, size_bytes, sha256, storage_key, uploaded_by)
+       SELECT $1, $2, $3, $4, $5, $6, $7 WHERE EXISTS (SELECT 1 FROM expenses WHERE id = $1)
+       RETURNING *`,
+      [input.expenseId, input.title, input.mimeType, input.sizeBytes, input.sha256, input.storageKey, input.uploadedBy],
+    );
+    return rows[0] ? toExpenseAttachment(rows[0]) : null;
+  });
 }
 
 export async function listExpenseAttachments(expenseId: number): Promise<ExpenseAttachment[]> {

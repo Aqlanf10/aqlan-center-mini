@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { RefreshCw, RotateCcw, Search, ShieldAlert, Trash2, X } from "lucide-react";
+import { HardDrive, RefreshCw, RotateCcw, Search, ShieldAlert, Trash2, X } from "lucide-react";
 import {
   OWNER_RECORD_POLICY_CATALOG,
   OWNER_TRASH_ELIGIBLE_KINDS,
@@ -13,6 +13,7 @@ import type {
   OwnerTrashBinView,
   OwnerTrashImpactPreview,
 } from "@/lib/owner-trash-service";
+import { OwnerTrashMediaPurgePanel } from "./OwnerTrashMediaPurgePanel";
 
 interface OwnerTrashCandidatesView {
   readonly draftContracts?: ReadonlyArray<{
@@ -95,6 +96,7 @@ export function OwnerTrashModal({
   onChanged?: () => void | Promise<void>;
   refreshTrigger?: number;
 }) {
+  const [activeTab, setActiveTab] = useState<"records" | "media">("records");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -399,6 +401,48 @@ export function OwnerTrashModal({
           </div>
         </div>
 
+        {/* Section switcher: 30-day Records Trash vs Verified-Owner Safe Media Purge */}
+        <div
+          role="tablist"
+          aria-label="أقسام سلة محذوفات المالك"
+          className="flex min-w-0 flex-wrap items-center gap-2 border-b border-slate-100 pb-2.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "records"}
+            onClick={() => setActiveTab("records")}
+            data-testid="owner-trash-records-tab"
+            className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 font-bold transition ${
+              activeTab === "records"
+                ? "border-navy-900 bg-navy-900 text-white"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+            سلة السجلات (30 يومًا)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "media"}
+            onClick={() => setActiveTab("media")}
+            data-testid="owner-trash-media-tab"
+            className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1.5 font-bold transition ${
+              activeTab === "media"
+                ? "border-red-700 bg-red-700 text-white"
+                : "border-red-200 bg-red-50/70 text-red-900 hover:bg-red-100"
+            }`}
+          >
+            <HardDrive className="h-3.5 w-3.5 shrink-0" />
+            الصور والمستندات والحذف النهائي الآمن
+          </button>
+        </div>
+
+        {activeTab === "media" ? (
+          <OwnerTrashMediaPurgePanel onChanged={onChanged} />
+        ) : (
+        <>
         {error && (
           <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 font-bold text-red-700 [overflow-wrap:anywhere]">
             {error}
@@ -796,6 +840,8 @@ export function OwnerTrashModal({
               ))}
             </div>
           </section>
+        )}
+        </>
         )}
       </div>
     </div>

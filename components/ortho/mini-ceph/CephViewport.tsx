@@ -29,6 +29,8 @@ type CephViewportProps = {
   loupeEnabled: boolean;
   loupePower: 2 | 3 | 4;
   loupeSize: 140 | 184 | 240 | 300;
+  cursorLoupe: LoupeState | null;
+  onCursorLoupeChange: (next: LoupeState | null) => void;
   onPanChange: (next: { x: number; y: number }) => void;
   onLoadedChange: (status: "loading" | "ok" | "bad") => void;
   onSelectTool: (key: string) => void;
@@ -73,6 +75,8 @@ export function CephViewport({
   loupeEnabled,
   loupePower,
   loupeSize,
+  cursorLoupe,
+  onCursorLoupeChange: setCursorLoupe,
   onPanChange,
   onLoadedChange,
   onSelectTool,
@@ -81,7 +85,6 @@ export function CephViewport({
   onDragCommit,
   onKeyDown,
 }: CephViewportProps) {
-  const [cursorLoupe, setCursorLoupe] = useState<LoupeState | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const panStartRef = useRef<{ clientX: number; clientY: number; origX: number; origY: number } | null>(null);
   const dragOriginRef = useRef<Record<string, Point2D> | null>(null);

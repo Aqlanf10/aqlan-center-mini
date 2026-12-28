@@ -23,6 +23,7 @@ import {
 import { canAccessPatient } from "@/lib/patient-access";
 import { JSON_BODY_LIMIT_BYTES, UPLOAD_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { requireSession } from "@/lib/session";
+import { lockStorageKeyForReferenceWrite } from "@/lib/storage-key-lock";
 
 export const dynamic = "force-dynamic";
 
@@ -300,6 +301,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       : `صورة شدّة تقويم #${adjustmentId} (${capturePhase})`;
 
     const dimensions = decodedDimensions ?? imageSize(bytes);
+    await lockStorageKeyForReferenceWrite(client, stored.key, bytes);
     const docRes = await client.query<{ id: number }>(
       `INSERT INTO patient_documents
          (patient_id, visit_id, kind, title, mime_type, size_bytes, sha256, storage_key,

@@ -28,11 +28,20 @@ async function snapshot() {
     __versions: Object.fromEntries(LOGIN_PHOTO_KEYS.map(k => [k, stored.get(k)?.updatedAt ?? null])),
   }, { headers });
 }
-async function save(values: Record<string, string>, expected: Record<string, string | null>,
-  session: { username: string; role: string }) {
+async function save(
+  values: Record<string, string>,
+  expected: Record<string, string | null>,
+  session: { username: string; role: string },
+  storageWriteGuard?: {
+    storageKey: string;
+    bytes?: Buffer;
+    verify?: () => Promise<boolean>;
+  },
+) {
   const result = await saveSettingsAudited({
     values, expected, actor: session.username, actorRole: session.role,
     transactionalAudit: true, // Never client-controlled; both setting rows and audit commit together.
+    storageWriteGuard,
   });
   if (!result.ok) return fail("تغيرت الصورة أو حالة إظهارها. حدّث الإعدادات قبل إعادة المحاولة.", 409);
   return snapshot();
@@ -62,7 +71,16 @@ export async function POST(request: Request) {
     if (!validateLoginPhotoBytes(bytes, file.type)) return fail("الصورة غير صالحة. استخدم JPEG أو PNG ثابتة ضمن حدود الحجم والأبعاد.", 400);
     const asset = await storeLoginPhoto(bytes, file.type);
     // Replacement is private until the owner explicitly publishes this exact version.
-    return await save({ [LOGIN_PHOTO_ASSET]: JSON.stringify(asset), [LOGIN_PHOTO_VISIBLE]: "false" }, expected, access.session);
+    return await save(
+      { [LOGIN_PHOTO_ASSET]: JSON.stringify(asset), [LOGIN_PHOTO_VISIBLE]: "false" },
+      expected,
+      access.session,
+      {
+        storageKey: asset.key,
+        bytes,
+        verify: async () => Boolean(await readVerifiedLoginPhoto(asset)),
+      },
+    );
   } catch (error) {
     const bounded = bodyErrorResponse(error);
     if (bounded) { bounded.headers.set("Cache-Control", "private, no-store"); bounded.headers.set("X-Content-Type-Options", "nosniff"); return bounded; }
@@ -80,7 +98,17 @@ export async function PATCH(request: Request) {
     const raw = stored.get(LOGIN_PHOTO_ASSET)?.value ?? "";
     const asset = parseLoginPhotoAsset(raw);
     if (body.visible && (!asset || !(await readVerifiedLoginPhoto(asset)))) return fail("ارفع صورة صالحة قبل إظهارها.", 400);
-    return await save({ [LOGIN_PHOTO_ASSET]: raw, [LOGIN_PHOTO_VISIBLE]: String(body.visible) }, expected, access.session);
+    return await save(
+      { [LOGIN_PHOTO_ASSET]: raw, [LOGIN_PHOTO_VISIBLE]: String(body.visible) },
+      expected,
+      access.session,
+      asset && body.visible
+        ? {
+            storageKey: asset.key,
+            verify: async () => Boolean(await readVerifiedLoginPhoto(asset)),
+          }
+        : undefined,
+    );
   } catch (error) {
     const bounded = bodyErrorResponse(error);
     if (bounded) { bounded.headers.set("Cache-Control", "private, no-store"); bounded.headers.set("X-Content-Type-Options", "nosniff"); return bounded; }

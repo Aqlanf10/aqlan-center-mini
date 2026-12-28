@@ -6,15 +6,22 @@ import { sslForConnection, parseDatabaseHost } from "../db-tls";
 import { classifyDbTarget } from "../db-target";
 import { readBackupHistory } from "../backupHistory";
 import {
+  acquireBackupLock,
   atomicWriteJson,
   backupStateDir,
   readJsonFile,
+  releaseBackupLock,
   resolveBackupArchivePath,
   verifyBackupArchiveFile,
 } from "../backupVolume";
 import { stagedRestore } from "./staging";
 
 export const RESTORE_DRILL_STATE_FILE = "restore-drill-state.json";
+export const RESTORE_DRILL_HISTORY_FILE = "restore-drill-history.json";
+export const RESTORE_DRILL_LOCK_FILE = "restore-drill.lock";
+export const MAX_RESTORE_DRILL_HISTORY_ENTRIES = 30;
+
+export type RestoreDrillTriggerType = "manual" | "scheduled";
 
 export type RestoreDrillUnavailableReason =
   | "missing-target"
@@ -31,11 +38,25 @@ export interface RestoreDrillAvailability {
   reason: RestoreDrillUnavailableReason | null;
 }
 
+export interface RestoreDrillVerificationSummary {
+  patients: number;
+  appointments: number;
+  invoices: number;
+  payments: number;
+  patientDocuments: number;
+  expenseAttachments: number;
+  prescriptions: number;
+  auditLog: number;
+  currenciesSeen: string[];
+  migrationsApplied: number;
+}
+
 export interface RestoreDrillState {
   backupId: string;
   requestedAt: string;
   completedAt: string | null;
   requestedBy: string;
+  triggerType?: RestoreDrillTriggerType;
   status: "running" | "restored" | "failed";
   targetEnvironment: "staging" | "test";
   archiveSha256: string;
@@ -45,6 +66,23 @@ export interface RestoreDrillState {
   readyForCutover: false;
   cutoverBlocker: typeof NUMBERING_CUTOVER_BLOCKER | null;
   errorCode: string | null;
+  verificationSummary?: RestoreDrillVerificationSummary | null;
+}
+
+type StoredRestoreDrillState = Omit<RestoreDrillState, "status" | "readyForCutover" | "cutoverBlocker"> & {
+  status: RestoreDrillState["status"] | "ready";
+};
+
+function normalizeStoredDrillState(raw: StoredRestoreDrillState): RestoreDrillState {
+  const status = raw.status === "ready" ? "restored" : raw.status;
+  return {
+    ...raw,
+    triggerType: raw.triggerType === "scheduled" ? "scheduled" : "manual",
+    status,
+    readyForCutover: false,
+    cutoverBlocker: status === "restored" ? NUMBERING_CUTOVER_BLOCKER : null,
+    verificationSummary: raw.verificationSummary ?? null,
+  };
 }
 
 function sameDatabaseTarget(first: string, second: string): boolean {
@@ -89,25 +127,102 @@ export function restoreDrillAvailability(
 }
 
 export async function readRestoreDrillState(backupDir: string): Promise<RestoreDrillState | null> {
-  type Stored = Omit<RestoreDrillState, "status" | "readyForCutover" | "cutoverBlocker"> & {
-    status: RestoreDrillState["status"] | "ready";
-  };
-  const read = await readJsonFile<Stored>(
+  const read = await readJsonFile<StoredRestoreDrillState>(
     path.join(backupStateDir(backupDir), RESTORE_DRILL_STATE_FILE),
   );
   if (!read.ok || !read.data) return null;
-  const status = read.data.status === "ready" ? "restored" : read.data.status;
-  return {
-    ...read.data,
-    status,
-    readyForCutover: false,
-    cutoverBlocker: status === "restored" ? NUMBERING_CUTOVER_BLOCKER : null,
-  };
+  return normalizeStoredDrillState(read.data);
+}
+
+export async function readRestoreDrillHistory(backupDir: string): Promise<RestoreDrillState[]> {
+  const read = await readJsonFile<{ entries?: StoredRestoreDrillState[] } | StoredRestoreDrillState[]>(
+    path.join(backupStateDir(backupDir), RESTORE_DRILL_HISTORY_FILE),
+  );
+  if (!read.ok || !read.data) return [];
+  const rawList = Array.isArray(read.data)
+    ? read.data
+    : Array.isArray(read.data.entries)
+      ? read.data.entries
+      : [];
+  return rawList
+    .filter((entry): entry is StoredRestoreDrillState => Boolean(entry && typeof entry.backupId === "string"))
+    .map(normalizeStoredDrillState)
+    .sort((first, second) => {
+      const a = first.completedAt ?? first.requestedAt ?? "";
+      const b = second.completedAt ?? second.requestedAt ?? "";
+      return b.localeCompare(a);
+    })
+    .slice(0, MAX_RESTORE_DRILL_HISTORY_ENTRIES);
 }
 
 async function writeRestoreDrillState(backupDir: string, state: RestoreDrillState): Promise<void> {
   await mkdir(backupStateDir(backupDir), { recursive: true });
   await atomicWriteJson(path.join(backupStateDir(backupDir), RESTORE_DRILL_STATE_FILE), state);
+}
+
+async function appendRestoreDrillHistory(backupDir: string, entry: RestoreDrillState): Promise<void> {
+  await mkdir(backupStateDir(backupDir), { recursive: true });
+  const existing = await readRestoreDrillHistory(backupDir);
+  const next = [entry, ...existing].slice(0, MAX_RESTORE_DRILL_HISTORY_ENTRIES);
+  await atomicWriteJson(path.join(backupStateDir(backupDir), RESTORE_DRILL_HISTORY_FILE), {
+    version: 1,
+    entries: next,
+  });
+}
+
+/**
+ * فحص قراءة فقط على القاعدة الهدف المعزولة بعد الاستعادة — يتحقق من حضور السجلات
+ * الأساسية وتوزّع العملات بلا أي تجميع عبر العملات أو كتابة على أي قاعدة.
+ */
+async function collectPostRestoreVerification(
+  targetUrl: string,
+  migrationsApplied: number,
+): Promise<RestoreDrillVerificationSummary> {
+  const client = new Client({ connectionString: targetUrl, ssl: sslForConnection(targetUrl) });
+  await client.connect();
+  try {
+    const { rows: [counts] } = await client.query<{
+      patients: number;
+      appointments: number;
+      invoices: number;
+      payments: number;
+      patient_documents: number;
+      expense_attachments: number;
+      prescriptions: number;
+      audit_log: number;
+    }>(
+      `SELECT
+         (SELECT COUNT(*)::int FROM patients) AS patients,
+         (SELECT COUNT(*)::int FROM appointments) AS appointments,
+         (SELECT COUNT(*)::int FROM invoices) AS invoices,
+         (SELECT COUNT(*)::int FROM payments) AS payments,
+         (SELECT COUNT(*)::int FROM patient_documents) AS patient_documents,
+         (SELECT COUNT(*)::int FROM expense_attachments) AS expense_attachments,
+         (SELECT COUNT(*)::int FROM prescriptions) AS prescriptions,
+         (SELECT COUNT(*)::int FROM audit_log) AS audit_log`,
+    );
+    const currencyRows = await client.query<{ currency: string }>(
+      `SELECT DISTINCT currency FROM (
+         SELECT currency FROM payments WHERE currency IS NOT NULL
+         UNION
+         SELECT base_currency AS currency FROM invoices WHERE base_currency IS NOT NULL
+       ) c ORDER BY currency`,
+    );
+    return {
+      patients: counts?.patients ?? 0,
+      appointments: counts?.appointments ?? 0,
+      invoices: counts?.invoices ?? 0,
+      payments: counts?.payments ?? 0,
+      patientDocuments: counts?.patient_documents ?? 0,
+      expenseAttachments: counts?.expense_attachments ?? 0,
+      prescriptions: counts?.prescriptions ?? 0,
+      auditLog: counts?.audit_log ?? 0,
+      currenciesSeen: currencyRows.rows.map((row) => row.currency),
+      migrationsApplied,
+    };
+  } finally {
+    await client.end().catch(() => {});
+  }
 }
 
 /** الهدف مخصص صراحةً للـdrill؛ يمسح قبل كل تشغيل كي تبقى التجربة قابلة للتكرار. */
@@ -133,6 +248,8 @@ export type AdminRestoreDrillResult =
       tablesCount: number;
       durationMs: number;
       targetEnvironment: "staging" | "test";
+      triggerType: RestoreDrillTriggerType;
+      verificationSummary: RestoreDrillVerificationSummary;
     }
   | {
       ok: false;
@@ -140,6 +257,7 @@ export type AdminRestoreDrillResult =
         | RestoreDrillUnavailableReason
         | "backup-not-found"
         | "archive-integrity-mismatch"
+        | "drill-in-progress"
         | "restore-failed";
     };
 
@@ -151,9 +269,11 @@ export async function runAdminRestoreDrill(input: {
   backupDir: string;
   backupId: string;
   actor: string;
+  triggerType?: RestoreDrillTriggerType;
   env?: EnvironmentLike;
 }): Promise<AdminRestoreDrillResult> {
   const env = input.env ?? process.env;
+  const triggerType: RestoreDrillTriggerType = input.triggerType === "scheduled" ? "scheduled" : "manual";
   const availability = restoreDrillAvailability(env);
   if (!availability.available || !availability.targetEnvironment) {
     return { ok: false, reason: availability.reason ?? "unsafe-classification" };
@@ -175,97 +295,143 @@ export async function runAdminRestoreDrill(input: {
     return { ok: false, reason: "backup-not-found" };
   }
 
-  const stagingDir = path.join(backupStateDir(input.backupDir), "restore-drill-current");
-  await rm(stagingDir, { recursive: true, force: true });
-  await mkdir(stagingDir, { recursive: true });
-
-  let verified;
-  try {
-    verified = await verifyBackupArchiveFile(archivePath, stagingDir);
-  } catch {
-    return { ok: false, reason: "archive-integrity-mismatch" };
-  }
-  if (
-    verified.sha256 !== record.archiveSha256
-    || verified.bytes !== record.archiveBytes
-    || verified.databaseSha256 !== record.databaseSha256
-    || verified.documents !== record.documentCount
-  ) {
-    return { ok: false, reason: "archive-integrity-mismatch" };
+  const stateDirectory = backupStateDir(input.backupDir);
+  await mkdir(stateDirectory, { recursive: true });
+  const lock = await acquireBackupLock(stateDirectory, RESTORE_DRILL_LOCK_FILE);
+  if (lock === "in-progress") {
+    return { ok: false, reason: "drill-in-progress" };
   }
 
-  const startedAt = new Date();
-  const running: RestoreDrillState = {
-    backupId: input.backupId,
-    requestedAt: startedAt.toISOString(),
-    completedAt: null,
-    requestedBy: input.actor.slice(0, 120),
-    status: "running",
-    targetEnvironment: availability.targetEnvironment,
-    archiveSha256: record.archiveSha256,
-    documentsVerified: 0,
-    tablesCount: 0,
-    durationMs: null,
-    readyForCutover: false,
-    cutoverBlocker: null,
-    errorCode: null,
-  };
-  await writeRestoreDrillState(input.backupDir, running);
-
   try {
-    const targetUrl = env.RESTORE_DRILL_DATABASE_URL!.trim();
-    await resetDedicatedTarget(targetUrl);
-    const result = await stagedRestore({
-      archivePath,
-      targetUrl,
-      stagingDir,
-      allowNonEmptyTarget: false,
-    });
-    const durationMs = Date.now() - startedAt.getTime();
+    const stagingDir = path.join(stateDirectory, "restore-drill-current");
+    await rm(stagingDir, { recursive: true, force: true });
+    await mkdir(stagingDir, { recursive: true });
 
-    if (!result.ok) {
-      await writeRestoreDrillState(input.backupDir, {
-        ...running,
+    const startedAt = new Date();
+    const baseState: RestoreDrillState = {
+      backupId: input.backupId,
+      requestedAt: startedAt.toISOString(),
+      completedAt: null,
+      requestedBy: input.actor.slice(0, 120),
+      triggerType,
+      status: "running",
+      targetEnvironment: availability.targetEnvironment,
+      archiveSha256: record.archiveSha256,
+      documentsVerified: 0,
+      tablesCount: 0,
+      durationMs: null,
+      readyForCutover: false,
+      cutoverBlocker: null,
+      errorCode: null,
+      verificationSummary: null,
+    };
+
+    let verified;
+    try {
+      verified = await verifyBackupArchiveFile(archivePath, stagingDir);
+    } catch {
+      const failedState: RestoreDrillState = {
+        ...baseState,
         completedAt: new Date().toISOString(),
         status: "failed",
+        durationMs: Date.now() - startedAt.getTime(),
+        errorCode: "archive-integrity-mismatch",
+      };
+      await writeRestoreDrillState(input.backupDir, failedState).catch(() => {});
+      await appendRestoreDrillHistory(input.backupDir, failedState).catch(() => {});
+      return { ok: false, reason: "archive-integrity-mismatch" };
+    }
+    if (
+      verified.sha256 !== record.archiveSha256
+      || verified.bytes !== record.archiveBytes
+      || verified.databaseSha256 !== record.databaseSha256
+      || verified.documents !== record.documentCount
+    ) {
+      const failedState: RestoreDrillState = {
+        ...baseState,
+        completedAt: new Date().toISOString(),
+        status: "failed",
+        durationMs: Date.now() - startedAt.getTime(),
+        errorCode: "archive-integrity-mismatch",
+      };
+      await writeRestoreDrillState(input.backupDir, failedState).catch(() => {});
+      await appendRestoreDrillHistory(input.backupDir, failedState).catch(() => {});
+      return { ok: false, reason: "archive-integrity-mismatch" };
+    }
+
+    await writeRestoreDrillState(input.backupDir, baseState);
+
+    try {
+      const targetUrl = env.RESTORE_DRILL_DATABASE_URL!.trim();
+      await resetDedicatedTarget(targetUrl);
+      const result = await stagedRestore({
+        archivePath,
+        targetUrl,
+        stagingDir,
+        allowNonEmptyTarget: false,
+      });
+
+      if (!result.ok) {
+        const durationMs = Date.now() - startedAt.getTime();
+        const failedState: RestoreDrillState = {
+          ...baseState,
+          completedAt: new Date().toISOString(),
+          status: "failed",
+          documentsVerified: result.documentsVerified,
+          tablesCount: result.verification.tablesCount,
+          durationMs,
+          errorCode: "restore-failed",
+        };
+        await writeRestoreDrillState(input.backupDir, failedState);
+        await appendRestoreDrillHistory(input.backupDir, failedState);
+        return { ok: false, reason: "restore-failed" };
+      }
+
+      const verificationSummary = await collectPostRestoreVerification(
+        targetUrl,
+        result.migrationsApplied.length,
+      );
+      const durationMs = Date.now() - startedAt.getTime();
+      const restoredState: RestoreDrillState = {
+        ...baseState,
+        completedAt: new Date().toISOString(),
+        status: "restored",
         documentsVerified: result.documentsVerified,
         tablesCount: result.verification.tablesCount,
         durationMs,
+        readyForCutover: false,
+        cutoverBlocker: NUMBERING_CUTOVER_BLOCKER,
+        verificationSummary,
+      };
+      await writeRestoreDrillState(input.backupDir, restoredState);
+      await appendRestoreDrillHistory(input.backupDir, restoredState);
+      return {
+        ok: true,
+        readyForCutover: false,
+        cutoverBlocker: NUMBERING_CUTOVER_BLOCKER,
+        backupId: input.backupId,
+        archiveSha256: record.archiveSha256,
+        documentsVerified: result.documentsVerified,
+        tablesCount: result.verification.tablesCount,
+        durationMs,
+        targetEnvironment: availability.targetEnvironment,
+        triggerType,
+        verificationSummary,
+      };
+    } catch {
+      const durationMs = Date.now() - startedAt.getTime();
+      const failedState: RestoreDrillState = {
+        ...baseState,
+        completedAt: new Date().toISOString(),
+        status: "failed",
+        durationMs,
         errorCode: "restore-failed",
-      });
+      };
+      await writeRestoreDrillState(input.backupDir, failedState).catch(() => {});
+      await appendRestoreDrillHistory(input.backupDir, failedState).catch(() => {});
       return { ok: false, reason: "restore-failed" };
     }
-
-    await writeRestoreDrillState(input.backupDir, {
-      ...running,
-      completedAt: new Date().toISOString(),
-      status: "restored",
-      documentsVerified: result.documentsVerified,
-      tablesCount: result.verification.tablesCount,
-      durationMs,
-      readyForCutover: false,
-      cutoverBlocker: NUMBERING_CUTOVER_BLOCKER,
-    });
-    return {
-      ok: true,
-      readyForCutover: false,
-      cutoverBlocker: NUMBERING_CUTOVER_BLOCKER,
-      backupId: input.backupId,
-      archiveSha256: record.archiveSha256,
-      documentsVerified: result.documentsVerified,
-      tablesCount: result.verification.tablesCount,
-      durationMs,
-      targetEnvironment: availability.targetEnvironment,
-    };
-  } catch {
-    const durationMs = Date.now() - startedAt.getTime();
-    await writeRestoreDrillState(input.backupDir, {
-      ...running,
-      completedAt: new Date().toISOString(),
-      status: "failed",
-      durationMs,
-      errorCode: "restore-failed",
-    }).catch(() => {});
-    return { ok: false, reason: "restore-failed" };
+  } finally {
+    await releaseBackupLock(lock);
   }
 }

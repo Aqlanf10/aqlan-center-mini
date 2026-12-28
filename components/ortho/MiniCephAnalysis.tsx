@@ -15,6 +15,7 @@ import { CephToolbar } from "./mini-ceph/CephToolbar";
 import { CephViewport } from "./mini-ceph/CephViewport";
 import { useCephLandmarkHistory } from "./mini-ceph/useCephLandmarkHistory";
 import type {
+  LoupeState,
   MiniCephAnalysisProps,
   MiniCephDocument,
   MiniCephInput,
@@ -169,6 +170,8 @@ function TracePanel({
   const [loupeEnabled, setLoupeEnabled] = useState(true);
   const [loupePower, setLoupePower] = useState<2 | 3 | 4>(3);
   const [loupeSize, setLoupeSize] = useState<140 | 184 | 240 | 300>(184);
+
+  const [cursorLoupe, setCursorLoupe] = useState<LoupeState | null>(null);
 
   // S-N Registered Superimposition Layer
   const [showSuperimpose, setShowSuperimpose] = useState(false);
@@ -392,7 +395,10 @@ function TracePanel({
         onClearCalibration={() => { setFirst(null); setSecond(null); setDirty(true); }}
         computed={computed}
         loupeEnabled={loupeEnabled}
-        onToggleLoupe={() => setLoupeEnabled((v) => !v)}
+        onToggleLoupe={() => {
+          setCursorLoupe(null);
+          setLoupeEnabled((v) => !v);
+        }}
         loupePower={loupePower}
         onLoupePowerChange={setLoupePower}
         loupeSize={loupeSize}
@@ -483,6 +489,8 @@ function TracePanel({
           loupeEnabled={loupeEnabled}
           loupePower={loupePower}
           loupeSize={loupeSize}
+          cursorLoupe={cursorLoupe}
+          onCursorLoupeChange={setCursorLoupe}
           onPanChange={setPan}
           onLoadedChange={setLoaded}
           onSelectTool={setTool}

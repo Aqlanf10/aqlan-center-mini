@@ -18,6 +18,7 @@ import { canAccessPatient } from "@/lib/patient-access";
 import { clinicDateString } from "@/lib/schedule";
 import { MESSAGES_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { requireSession } from "@/lib/session";
+import { lockStorageKeyForReferenceWrite } from "@/lib/storage-key-lock";
 
 export const dynamic = "force-dynamic";
 
@@ -250,6 +251,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   try {
     await client.query("BEGIN");
     const tx = client as unknown as SqlQueryable;
+
+    await lockStorageKeyForReferenceWrite(client, stored.key, verified.bytes);
 
     const docRes = await client.query<{ id: number }>(
       `INSERT INTO patient_documents

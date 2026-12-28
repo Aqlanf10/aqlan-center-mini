@@ -11,6 +11,7 @@ import { validateBackupArchive, type ValidatedDocument } from "./validate";
 import { prepareBackupSql } from "./sql.mjs";
 import { loginPhotoRestoreProblem } from "./login-photo";
 import { assertStageRecoveryTarget, loadStageRecoveryMigrations } from "./stage-recovery-profile";
+import { acquireBackupStorageLease, releaseBackupStorageLease, type BackupStorageLease } from "../files";
 
 /**
  * الاستعادة بإعداد Staging/Cutover (P1.15) — لا حالة نصف مستعادة أبدًا.
@@ -296,19 +297,41 @@ export async function stagedRestore(options: StagedRestoreOptions): Promise<Stag
     }
 
     // ── الخطوة ٥: المستندات إلى دليل staging — لا إلى دليل الإنتاج.
-    await mkdir(options.stagingDir, { recursive: true });
-    for (const document of validated.documents) {
-      const target = path.join(options.stagingDir, document.relativePath);
-      await mkdir(path.dirname(target), { recursive: true });
-      await writeFile(target, document.bytes, profile ? { mode: 0o600, flag: "wx" } : undefined);
-      result.documentsRestored += 1;
-      // تحقق مستقل بعد الكتابة: قراءة من القرص وبصمة جديدة.
-      const written = await readFile(target);
-      if (createHash("sha256").update(written).digest("hex") !== document.sha256) {
-        result.errors.push(`فشل تحقق ما بعد الكتابة: ${document.relativePath}`);
-        return result;
+    const liveDocsDir = process.env.DOCUMENTS_DIR?.trim() ? path.resolve(process.env.DOCUMENTS_DIR.trim()) : null;
+    const resolvedStaging = path.resolve(options.stagingDir);
+    const overlapsLiveDocs = Boolean(
+      liveDocsDir &&
+        (resolvedStaging === liveDocsDir ||
+          resolvedStaging.startsWith(liveDocsDir + path.sep) ||
+          liveDocsDir.startsWith(resolvedStaging + path.sep)),
+    );
+    let restoreLease: BackupStorageLease | null = null;
+    try {
+      if (overlapsLiveDocs && typeof acquireBackupStorageLease === "function") {
+        restoreLease = await acquireBackupStorageLease({
+          label: "staged-restore",
+          documentsDir: liveDocsDir,
+        });
       }
-      result.documentsVerified += 1;
+      await mkdir(options.stagingDir, { recursive: true });
+      for (const document of validated.documents) {
+        await restoreLease?.renew();
+        const target = path.join(options.stagingDir, document.relativePath);
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(target, document.bytes, profile ? { mode: 0o600, flag: "wx" } : undefined);
+        result.documentsRestored += 1;
+        // تحقق مستقل بعد الكتابة: قراءة من القرص وبصمة جديدة.
+        const written = await readFile(target);
+        if (createHash("sha256").update(written).digest("hex") !== document.sha256) {
+          result.errors.push(`فشل تحقق ما بعد الكتابة: ${document.relativePath}`);
+          return result;
+        }
+        result.documentsVerified += 1;
+      }
+    } finally {
+      if (restoreLease && typeof releaseBackupStorageLease === "function") {
+        await releaseBackupStorageLease(restoreLease);
+      }
     }
 
     // ── الخطوة ٦: تحقق الهدف بعد الاستعادة.
