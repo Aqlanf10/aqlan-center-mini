@@ -5,6 +5,11 @@ on:
     # Weekly automated isolated PostgreSQL 18 restore drill (Sunday 02:00 UTC)
     - cron: "0 2 * * 0"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/periodic-restore-drill.yml"
+      - "scripts/verify-owner-proof-recovery.sh"
+      - "schema/owner-proof-authority.sql"
 
 permissions:
   contents: read
@@ -75,13 +80,22 @@ jobs:
           NODE
 
       - name: Run synthetic end-to-end periodic restore drill
-        run: npm run backup:drill:periodic -- --mode synthetic --report-dir .restore-drill-reports
+        run: npm run backup:drill:periodic -- --mode synthetic --report-dir restore-drill-evidence
+
+      - name: Verify independent synthetic owner-proof recovery
+        run: |
+          set -o pipefail
+          mkdir -p restore-drill-evidence
+          docker run --rm --network none --user postgres \
+            --volume "$GITHUB_WORKSPACE:/repo:ro" postgres:18-alpine \
+            sh /repo/scripts/verify-owner-proof-recovery.sh \
+            | tee restore-drill-evidence/owner-proof-recovery.txt
 
       - name: Upload periodic restore drill evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: periodic-restore-drill-evidence
-          path: .restore-drill-reports/
+          path: restore-drill-evidence/
           if-no-files-found: error
           retention-days: 30
