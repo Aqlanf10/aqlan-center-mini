@@ -24,6 +24,19 @@ describe("service pricing and material rate domain compatibility", () => {
     expect(result.status, result.stderr).toBe(0);
   }, 25_000);
 
+  it("exposes every historical facade runtime export to native ESM", () => {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { listLapsedPatients, listDisplayAnnouncements, createInventoryItem } from "./lib/db";
+      import * as facade from "./lib/db";
+      const cjs = facade.default;
+      if (!cjs || ![listLapsedPatients, listDisplayAnnouncements, createInventoryItem].every(value => typeof value === "function")) process.exit(1);
+      const missing = Object.keys(cjs).filter(key => !Object.hasOwn(facade, key) || facade[key] !== cjs[key]);
+      if (missing.length) { console.error("Missing or different ESM exports:", missing); process.exit(1); }
+    `], { cwd: process.cwd(), env: { ...process.env, USE_LOCAL_DB: "true", DATABASE_URL: "", RAILWAY_PROJECT_ID: "", NODE_ENV: "test" }, encoding: "utf8", timeout: 20_000 });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+  }, 25_000);
+
   it("retains event-time material rate resolution including equal timestamps and explicit zero", () => {
     const at = Date.parse("2026-01-01T10:00:00Z");
     const timeline = new Map([["ortho", [

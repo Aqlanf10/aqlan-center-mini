@@ -23454,25 +23454,314 @@ async function referralResumeAlerts(
 // Extracted to lib/db-domains/families-guarantors.ts (re-exported at bottom of lib/db.ts)
 
 // ─── Re-exported Domain Modules (extracted from lib/db.ts) ──────────────────
-export * from "./db-domains/recall";
-export * from "./db-domains/announcements";
-export * from "./db-domains/doctor-commission-policies";
-export * from "./db-domains/laboratories";
-export * from "./db-domains/payable-sql";
-export * from "./db-domains/payables-and-party-opening";
-export * from "./db-domains/full-backup-fx";
-export * from "./db-domains/dental-and-opening-balances";
-export * from "./db-domains/documents-radiology";
-export * from "./db-domains/ceph-analyses";
-export * from "./db-domains/prescriptions";
-export * from "./db-domains/inventory";
-export * from "./db-domains/patient-portal";
-export * from "./db-domains/messaging";
-export * from "./db-domains/scheduling-catalog";
-export * from "./db-domains/clinic-reset";
-export * from "./db-domains/medical-history";
-export * from "./db-domains/commission-overrides";
-export * from "./db-domains/families-guarantors";
+export {
+  listMissedAppointments,
+  listOpenPastAppointments,
+  resolvePastBooking,
+  closeBookedAppointment,
+  listLapsedPatients,
+  markAppointmentFollowedUp,
+  markPatientRecalled,
+} from "./db-domains/recall";
+export {
+  listDisplayAnnouncements,
+  migrateAnnouncementsFromLegacy,
+  ensureDisplayAnnouncementsMigrated,
+  activeAnnouncementsForScreen,
+  createDisplayAnnouncement,
+  updateDisplayAnnouncement,
+  deleteDisplayAnnouncement,
+  reorderDisplayAnnouncements,
+} from "./db-domains/announcements";
+export type { DisplayAnnouncement } from "./db-domains/announcements";
+export {
+  SYSTEM_COMMISSION_CONTEXT,
+  withDoctorCommissionChange,
+  loadCommissionPolicyTimelines,
+  commissionPolicyResolver,
+  currentCommissionPercent,
+  listParties,
+  getParty,
+  createParty,
+  updateParty,
+} from "./db-domains/doctor-commission-policies";
+export type {
+  CommissionChangeContext,
+  CommissionSnapshotValue,
+  CommissionChange,
+} from "./db-domains/doctor-commission-policies";
+export {
+  listLaboratories,
+  getLaboratory,
+  createLaboratory,
+  updateLaboratory,
+  deleteLaboratory,
+  listLabAccountingMappings,
+  updateLabAccountingMapping,
+  batchUpdateLabAccountingMappings,
+} from "./db-domains/laboratories";
+export type { Laboratory, LabAccountingMappingDTO } from "./db-domains/laboratories";
+export {
+  settledOnPayableSql,
+  payableSettledTotalSql,
+  payableAmountSql,
+  payableBaseAmountSql,
+  partyAdvancesBaseSql,
+} from "./db-domains/payable-sql";
+export type { PayableSqlCutoff } from "./db-domains/payable-sql";
+export {
+  createPayableInTransaction,
+  createPayable,
+  partyBalances,
+  payablesByCurrency,
+  partyDueByCurrency,
+  loadPartyDueByCurrency,
+  partyNativeBalanceSnapshot,
+  loadPartyNativeBalanceSnapshot,
+  partyStatement,
+  createPartyOpeningPayable,
+  adjustPartyOpeningPayable,
+  createPartyOpeningAdvance,
+  voidPartyOpeningAdvance,
+  listPartyOpenings,
+  listPartyAdvances,
+} from "./db-domains/payables-and-party-opening";
+export type {
+  Payable,
+  PartyBalance,
+  PartyNativeBalanceSnapshot,
+  PartyOpeningPayableInput,
+  PartyOpeningAdvance,
+  PayableAdjustment,
+} from "./db-domains/payables-and-party-opening";
+export {
+  backupSqlLines,
+  backupSnapshotSqlLines,
+  fxReport,
+  postRevaluation,
+} from "./db-domains/full-backup-fx";
+export type { Queryable, FxReport } from "./db-domains/full-backup-fx";
+export {
+  patientChart,
+  ToothVisitConflict,
+  recordToothCondition,
+  printCount,
+  recordPrint,
+  getPatientOpeningBalance,
+  getPatientOpeningBalances,
+  openingMinorsOf,
+  ledgerBalancesByCurrency,
+  listOpeningBalances,
+  openingBalanceAmounts,
+  OpeningBalanceExists,
+  OpeningBalanceChanged,
+  setPatientOpeningBalanceInTx,
+  OpeningCorrectionRefused,
+  previewOpeningCorrection,
+  setPatientOpeningBalance,
+  clearPatientOpeningBalanceInTx,
+  clearPatientOpeningBalance,
+  listOpeningBalanceHistory,
+} from "./db-domains/dental-and-opening-balances";
+export type {
+  OpeningBalance,
+  OpeningBalanceHistoryEntry,
+  OpeningBalanceExpectation,
+  SetOpeningBalanceInput,
+  OpeningCorrectionRefusal,
+  OpeningCorrectionPreview,
+} from "./db-domains/dental-and-opening-balances";
+export {
+  toDocument,
+  DOCUMENT_COLUMNS,
+  listPatientDocuments,
+  getDocumentForDownload,
+  getDocumentAppearance,
+  saveDocumentAppearance,
+  DocumentAssociationError,
+  validateDocumentAssociations,
+  recordDocument,
+  documentHasAnalysisReference,
+  documentHasLockedAdjustment,
+  updateDocumentClassification,
+  removeDocument,
+  documentsForArchive,
+} from "./db-domains/documents-radiology";
+export type { PatientDocument, DocumentRow } from "./db-domains/documents-radiology";
+export {
+  CEPH_PHASES,
+  mapCephAnalysis,
+  createCephAnalysis,
+  listPatientCephAnalyses,
+  getCephAnalysisForCompare,
+} from "./db-domains/ceph-analyses";
+export type {
+  CephPhase,
+  CephAnalysisRow,
+  CephAnalysisDbRow,
+  CephAnalysisReadRow,
+  CephLandmarkRow,
+  CephDiagnosisRow,
+  CephAnalysisForCompare,
+} from "./db-domains/ceph-analyses";
+export {
+  savePrescription,
+  getPrescription,
+  listPatientPrescriptions,
+  voidPrescription,
+  prescribedBefore,
+} from "./db-domains/prescriptions";
+export type { PrescriptionRecord } from "./db-domains/prescriptions";
+export {
+  INVENTORY_BALANCE_SELECT,
+  listInventoryItems,
+  createInventoryItem,
+  updateInventoryItem,
+  createInventoryMovement,
+  createInventoryMovementInTransaction,
+  AUTO_MATERIAL_REASON_PREFIX,
+  visitPatientOf,
+  visitMaterialMovements,
+  listInventoryMovements,
+  getInventoryItemDetail,
+  inventoryAlerts,
+  inventoryValue,
+  issuedCostForPatient,
+} from "./db-domains/inventory";
+export type {
+  InventoryItem,
+  InventoryMovement,
+  InventoryMovementInput,
+  InventoryMovementResult,
+  VisitMaterialLine,
+  InventoryBatchAlert,
+  InventoryAlerts,
+  InventoryValueItem,
+  PatientIssuedCost,
+} from "./db-domains/inventory";
+export {
+  portalLogin,
+  portalLoginFailures,
+  portalUpcomingAppointments,
+  portalConfirmAttendance,
+  portalStatement,
+  createIntakeForm,
+  listIntakeForms,
+  latestIntakeForm,
+} from "./db-domains/patient-portal";
+export type { IntakeFormEntry } from "./db-domains/patient-portal";
+export {
+  insertMessage,
+  directMessages,
+  patientThreadMessages,
+  markPatientThreadReadByPatient,
+  markConversationRead,
+  broadcastMessages,
+  editStaffMessage,
+  deleteStaffMessage,
+  editPatientMessage,
+  deletePatientMessage,
+  staffConversationList,
+  unreadMessageCount,
+  urgentUnreadMessageCount,
+  getMessageAttachmentMeta,
+  inspectRetainedDeletedMessage,
+  voiceMessagePayload,
+  getStaffUserById,
+  fileMessagePayload,
+  countRecentPatientMessages,
+} from "./db-domains/messaging";
+export type {
+  MessageReplyView,
+  MessageView,
+  SendMessageInput,
+  MessageMutationResult,
+  StaffConversationItem,
+  PatientConversationItem,
+  BroadcastSummary,
+  MessageAttachmentAccessMeta,
+  RetainedDeletedMessageRecord,
+  InspectRetainedMessageResult,
+} from "./db-domains/messaging";
+export {
+  seedAppointmentServices,
+  seedAppointmentServicesOnPool,
+  listAppointmentServices,
+  getAppointmentService,
+  lockAppointmentServiceForBooking,
+  resolveServiceByLegacyType,
+  createAppointmentService,
+  updateAppointmentService,
+  listProviderBlocks,
+  cancelProviderBlock,
+  createProviderBlock,
+  listWaitingEntries,
+  getWaitingEntry,
+  addWaitingEntry,
+  markWaitingOffered,
+  resolveWaitingEntry,
+  listWaitingContactEvents,
+  listWaitingContactEventsFor,
+  recordWaitingContact,
+  updateWaitingPreferences,
+  claimWaitingForBooking,
+  releaseWaitingClaim,
+  markWaitingBooked,
+} from "./db-domains/scheduling-catalog";
+export type {
+  ServiceWriteResult,
+  ProviderBlock,
+  WaitingWriteResult,
+} from "./db-domains/scheduling-catalog";
+export { clinicResetPreview, resetClinicData } from "./db-domains/clinic-reset";
+export type { ResetBackupStep } from "./db-domains/clinic-reset";
+export {
+  saveMedicalHistory,
+  listMedicalHistory,
+  recordVitals,
+  listVitals,
+} from "./db-domains/medical-history";
+export type { MedicalHistoryRecord, VitalsRecord } from "./db-domains/medical-history";
+export {
+  UNALLOCATED_MATERIAL_REASON,
+  resolveLegacyServiceRatesInPolicies,
+  loadCaseOverrideRows,
+  attributeInventoryMaterials,
+  commissionDetailReport,
+  listCaseOverrides,
+  caseOverrideTargets,
+  createCaseOverride,
+  unmetPlanItemRequirements,
+} from "./db-domains/commission-overrides";
+export type {
+  UnallocatedMaterial,
+  CommissionDetailCollector,
+  CommissionDetailLineView,
+  CommissionDetailReport,
+  CommissionDetailFilter,
+  CaseOverrideView,
+  CaseOverrideInput,
+  CaseOverrideResult,
+} from "./db-domains/commission-overrides";
+export {
+  getPatientFamilyRecord,
+  familyIdOfPatient,
+  createPatientFamily,
+  linkPatientToFamily,
+  unlinkPatientFromFamily,
+  setFamilyGuarantor,
+  updateFamilyDetails,
+  familyMemberBalances,
+  findFamiliesByPhone,
+  searchPatientFamilies,
+} from "./db-domains/families-guarantors";
+export type {
+  FamilyGuarantor,
+  FamilyMember,
+  PatientFamilyRecord,
+  FamilyWriteFailure,
+  FamilySuggestion,
+} from "./db-domains/families-guarantors";
 
 // Explicit named re-exports also preserve Node/tsx ESM-to-CJS interop for native
 // operational .mjs scripts. Star re-exports are insufficient for static named imports.
