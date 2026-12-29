@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import * as db from "../lib/db";
 import * as services from "../lib/db-domains/service-pricing";
@@ -12,6 +13,16 @@ describe("service pricing and material rate domain compatibility", () => {
       expect(db[key]).toBe(rates[key]);
     }
   });
+
+  it("supports native Node/tsx ESM named imports used by operational scripts", () => {
+    const names = ["listServices", "getService", "createService", "updateService", "servicePricingStats", "priceServiceBatch", "fillProvisionalServicePrices", "listMaterialRates", "materialRatesMap", "materialRatesMapAsOf", "setMaterialRate", "materialRateTimeline", "materialRateAsOf"];
+    const imports = names.join(", ");
+    const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+      `import { ${imports} } from "./lib/db"; if (![${imports}].every(value => typeof value === "function")) process.exit(1);`,
+    ], { cwd: process.cwd(), env: { ...process.env, USE_LOCAL_DB: "true", DATABASE_URL: "", RAILWAY_PROJECT_ID: "", NODE_ENV: "test" }, encoding: "utf8", timeout: 20_000 });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+  }, 25_000);
 
   it("retains event-time material rate resolution including equal timestamps and explicit zero", () => {
     const at = Date.parse("2026-01-01T10:00:00Z");

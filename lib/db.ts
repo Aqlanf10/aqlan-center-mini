@@ -23474,5 +23474,11 @@ export * from "./db-domains/medical-history";
 export * from "./db-domains/commission-overrides";
 export * from "./db-domains/families-guarantors";
 
-export * from "./db-domains/service-pricing";
-export * from "./db-domains/material-rates";
+// Explicit named re-exports also preserve Node/tsx ESM-to-CJS interop for native
+// operational .mjs scripts. Star re-exports are insufficient for static named imports.
+export { listServices, getService, createService, updateService, servicePricingStats,
+  priceServiceBatch, fillProvisionalServicePrices } from "./db-domains/service-pricing";
+export type { Service, ServicePricingStats } from "./db-domains/service-pricing";
+export { listMaterialRates, materialRatesMap, materialRatesMapAsOf, setMaterialRate,
+  materialRateTimeline, materialRateAsOf } from "./db-domains/material-rates";
+export type { MaterialRateRow } from "./db-domains/material-rates";
