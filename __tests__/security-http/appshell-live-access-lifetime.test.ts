@@ -3,10 +3,12 @@ import { build } from "esbuild";
 import { chromium, type Browser, type Page } from "playwright";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Role } from "@/lib/roles";
 
 type Snapshot = {
   username: string;
-  role: "reception";
+  role: Role;
+  isOwner?: boolean;
   displayName: string;
   effectivePermissions: Record<string, boolean>;
   moduleVisibility: Record<string, boolean>;
@@ -162,5 +164,26 @@ it("owner hide of entire Today module blocks the direct home route with safe acc
     await blocked.waitFor();
     expect(await blocked.locator('a[href="/account"]').count()).toBe(1);
     expect(await page.getByTestId("fixture-content").count()).toBe(0);
+  } finally { await page.close(); }
+});
+
+// The visible title is derived from verified session proof, never the raw
+// admin role, username or an employee display name. No permission changes.
+it.each([
+  { role: "admin", isOwner: true, label: "المالك" },
+  { role: "admin", isOwner: false, label: "مدير" },
+  { role: "admin", isOwner: undefined, label: "مدير" },
+  { role: "doctor", isOwner: true, label: "طبيب" },
+  { role: "reception", isOwner: false, label: "استقبال" },
+  { role: "assistant", isOwner: false, label: "مساعد سريري" },
+  { role: "cashier", isOwner: false, label: "كاشير" },
+  { role: "accountant", isOwner: false, label: "محاسب" },
+] as const)("shows the account title for $role with owner proof $isOwner", async ({ role, isOwner, label }) => {
+  const account = { ...snapshot("synthetic-role-label"), role, isOwner, displayName: "د. حساب اصطناعي" };
+  const page = await fixture(account, 0, "/account");
+  try {
+    const title = page.getByTestId("shell-account-role");
+    expect(await title.textContent()).toBe(label);
+    expect(await page.locator("aside").getByText(account.displayName, { exact: true }).count()).toBe(1);
   } finally { await page.close(); }
 });
