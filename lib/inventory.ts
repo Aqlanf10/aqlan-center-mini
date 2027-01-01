@@ -17,6 +17,7 @@
  * مادة على الرف ويُكتشف ذلك يوم الحاجة إليها.
  */
 
+import { CLINIC_ZONE_FALLBACK } from "./clinicZone";
 import { quantityAtoms, quantityText } from "./inventory-domain/quantities";
 
 export type MovementKind = "in" | "out" | "adjust";
@@ -398,7 +399,7 @@ export function projectLegacyStock(movements: BatchLike[], today: string, explic
  * result and never emits partial movement evidence. The historical ledger
  * remains untouched. Undated-only legacy items retain their present policy but
  * are explicitly labelled; evidence records an allocation, not clinical proof. */
-export function planLegacyIssue(movements: BatchLike[], today: string, quantity: string, expectedAccountingTotal?: number, clinicZone = "Asia/Aden", explicitRequiresExpiry = false):
+export function planLegacyIssue(movements: BatchLike[], today: string, quantity: string, expectedAccountingTotal?: number, clinicZone = CLINIC_ZONE_FALLBACK, explicitRequiresExpiry = false):
   { ok: true; allocation: LegacyIssueAllocation } | { ok: false; available: number | null } {
   const state = replayLegacyInventory(movements);
   witnessInvariant(validClinicZone(clinicZone));

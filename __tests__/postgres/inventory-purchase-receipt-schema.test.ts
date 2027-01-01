@@ -110,10 +110,11 @@ async function existingPurchase(pool: Pool) {
   } };
   return { userId: user.id as number, itemId: item.id as number, movementId: row.id as number, snapshot };
 }
-async function state(pool: Pool) {
+async function state(pool: Pool, comparePre0178Fields = false) {
   const output: Record<string, unknown[]> = {};
   for (const table of ["inventory_items", "inventory_movements", "payables", "audit_log"]) {
-    output[table] = (await pool.query(`SELECT to_jsonb(t)::text AS value FROM ${table} t ORDER BY id`)).rows;
+    const value = comparePre0178Fields && table === "inventory_movements" ? "(to_jsonb(t) - 'legacy_issue_allocation')" : "to_jsonb(t)";
+    output[table] = (await pool.query(`SELECT ${value}::text AS value FROM ${table} t ORDER BY id`)).rows;
   }
   return output;
 }
@@ -153,13 +154,20 @@ describe("purchase receipt installation and upgrade", () => {
     expect((await fixture.pool.query("SELECT to_regclass('public.inventory_purchase_receipts') AS name")).rows[0].name).toBeNull();
     if (path === "numbered") {
       expect((await migrate(fixture.pool, { apply: true, files: throughPurchase })).appliedVersions).toEqual(["0065"]);
-    } else await runtimeAt(fixture.url);
-    expect(await state(fixture.pool)).toEqual(before);
+    } else {
+      await runtimeAt(fixture.url);
+      // 0178 is additive: preserve every original field and separately prove
+      // that runtime startup did not fabricate evidence on any historical row.
+      const rows = (await fixture.pool.query("SELECT legacy_issue_allocation FROM inventory_movements ORDER BY id")).rows;
+      expect(rows).toEqual(before.inventory_movements.map(() => ({ legacy_issue_allocation: null })));
+    }
+    expect(await state(fixture.pool, path === "runtime")).toEqual(before);
     expect(await registry(fixture.pool)).toEqual(expectedRegistry());
     expect((await fixture.pool.query("SELECT count(*)::int AS n FROM inventory_purchase_receipts")).rows[0].n).toBe(0);
     if (path === "runtime") await runtimeAt(fixture.url);
     expect(await migrate(fixture.pool, { apply: true, files: throughPurchase })).toMatchObject({ appliedVersions: [], alreadyUpToDate: true });
-    expect(await state(fixture.pool)).toEqual(before);
+    expect(await state(fixture.pool, path === "runtime")).toEqual(before);
+    if (path === "runtime") expect((await fixture.pool.query("SELECT legacy_issue_allocation FROM inventory_movements ORDER BY id")).rows).toEqual(before.inventory_movements.map(() => ({ legacy_issue_allocation: null })));
   });
 
   it("serializes runtime and numbered racers under the same migration lock", async () => {
