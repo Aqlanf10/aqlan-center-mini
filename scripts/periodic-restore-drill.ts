@@ -13,6 +13,7 @@
  *    - يشغّل runPeriodicRestoreDrill إلى القاعدة الهدف المعزولة، ويتحقق من:
  *      • readyForCutover === false و cutoverBlocker === "numbering-freshness-unverified"
  *      • تطابق أعداد الجداول والعملات وبصمات SHA-256 للملفات المستعادة
+ *      • شاهد مصدر/هدف مطابق للأرصدة الموقّعة والعملات والمرفقات وعدّاد رقم الملف، بما في ذلك حجز مستهلك بلا صفّ
  *      • سلامة العدّادات التسلسلية (sequences) بعد الاستعادة
  *      • التخطي الآمن (idempotency) عند إعادة التشغيل بدون --force
  *      • رفض تصادم الإنتاج بنيويًا (production-collision)
@@ -33,6 +34,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { Client } from "pg";
+import {
+  captureSyntheticRestoreWitness, compareSyntheticRestoreWitness, type SyntheticRestoreWitness,
+} from "./synthetic-restore-witness";
 
 interface SyntheticDrillEvidence {
   mode: "synthetic";
@@ -60,6 +64,8 @@ interface SyntheticDrillEvidence {
     currenciesSeen: string[];
     migrationsApplied: number;
   } | null;
+  sourceWitness: SyntheticRestoreWitness | null;
+  restoredWitness: SyntheticRestoreWitness | null;
   checks: {
     backupCreatedAndVerified: boolean;
     periodicDrillRestored: boolean;
@@ -68,6 +74,12 @@ interface SyntheticDrillEvidence {
     currenciesPreserved: boolean;
     filesSha256Verified: boolean;
     sequencesResetVerified: boolean;
+    exactRowCountsMatched: boolean;
+    financialTotalsMatched: boolean;
+    mediaMapMatched: boolean;
+    fileNumberStateMatched: boolean;
+    signedCrossCurrencyFixtureVerified: boolean;
+    nextFileNumberVerified: boolean;
     idempotentSkipVerified: boolean;
     productionCollisionBlocked: boolean;
     corruptedArchiveRejected: boolean;
@@ -268,6 +280,8 @@ async function runSyntheticMode(reportDir: string): Promise<number> {
     documentsVerified: 0,
     tablesCount: 0,
     verificationSummary: null,
+    sourceWitness: null,
+    restoredWitness: null,
     checks: {
       backupCreatedAndVerified: false,
       periodicDrillRestored: false,
@@ -276,6 +290,12 @@ async function runSyntheticMode(reportDir: string): Promise<number> {
       currenciesPreserved: false,
       filesSha256Verified: false,
       sequencesResetVerified: false,
+      exactRowCountsMatched: false,
+      financialTotalsMatched: false,
+      mediaMapMatched: false,
+      fileNumberStateMatched: false,
+      signedCrossCurrencyFixtureVerified: false,
+      nextFileNumberVerified: false,
       idempotentSkipVerified: false,
       productionCollisionBlocked: false,
       corruptedArchiveRejected: false,
@@ -316,12 +336,20 @@ async function runSyntheticMode(reportDir: string): Promise<number> {
     const { storeLoginPhoto } = await import("../lib/login-photo-server");
 
     // 1) بذر بيانات اصطناعية متعددة العملات + مرفقات + صورة دخول + علاقات متبادلة
-    const { rows: [p1] } = await pool.query<{ id: number }>(
-      `INSERT INTO patients (patient_number, full_name) VALUES ('PDRILL-001', 'مريض اختبار دوري ١') RETURNING id`,
+    const patientFixture = {
+      phone: null, altPhone: null, gender: "unknown" as const, birthYear: null,
+      address: null, medicalAlert: null, note: null,
+    };
+    const p1 = await dbMod.createPatient({ ...patientFixture, fullName: "مريض اختبار دوري ١" });
+    const p2 = await dbMod.createPatient({ ...patientFixture, fullName: "مريض اختبار دوري ٢" });
+    // Consume a reservation without a surviving patient row: restoring only the
+    // maximum existing file number would silently reissue this archived value.
+    const { rows: [retired] } = await pool.query<{ number: string }>(
+      "SELECT nextval('patient_number_seq')::text AS number",
     );
-    const { rows: [p2] } = await pool.query<{ id: number }>(
-      `INSERT INTO patients (patient_number, full_name) VALUES ('PDRILL-002', 'مريض اختبار دوري ٢') RETURNING id`,
-    );
+    if (p1.patientNumber !== "P-07000" || p2.patientNumber !== "P-07001" || retired.number !== "7002") {
+      throw new Error("Synthetic numbering fixture did not exercise the expected retired reservation.");
+    }
     await pool.query(
       `INSERT INTO appointments (patient_id, scheduled_date, scheduled_time, appointment_type)
        VALUES ($1, CURRENT_DATE + 1, '09:30', 'كشف'), ($2, CURRENT_DATE + 2, '11:00', 'متابعة')`,
@@ -334,7 +362,7 @@ async function runSyntheticMode(reportDir: string): Promise<number> {
     );
     const { rows: [invSar] } = await pool.query<{ id: number }>(
       `INSERT INTO invoices (invoice_number, patient_id, total_minor, discount_minor, base_currency)
-       VALUES ('PDRILL-SAR-1', $1, 20000, 0, 'SAR') RETURNING id`,
+       VALUES ('PDRILL-SAR-1', $1, 132000, 0, 'YER') RETURNING id`,
       [p1.id],
     );
     const { rows: [invUsd] } = await pool.query<{ id: number }>(
@@ -350,22 +378,23 @@ async function runSyntheticMode(reportDir: string): Promise<number> {
     });
     const paySar = await dbMod.recordPayment({
       patientId: p1.id, invoiceId: invSar.id, kind: "payment", amountMinor: 20000,
-      currency: "SAR", baseCurrency: "SAR", exchangeRate: 1, method: "cash",
+      currency: "SAR", baseCurrency: "YER", exchangeRate: 660, method: "cash",
       note: "دفعة ريال سعودي", createdBy: "periodic-drill", idempotencyKey: `pdrill-sar-${suffix}`,
     });
-    await dbMod.recordPayment({
+    const payUsd = await dbMod.recordPayment({
       patientId: p2.id, invoiceId: invUsd.id, kind: "payment", amountMinor: 15000,
       currency: "USD", baseCurrency: "USD", exchangeRate: 1, method: "cash",
       note: "دفعة دولار", createdBy: "periodic-drill", idempotencyKey: `pdrill-usd-${suffix}`,
     });
-    await dbMod.recordPayment({
-      patientId: p1.id, invoiceId: null, kind: "refund", amountMinor: 5000,
-      currency: "SAR", baseCurrency: "SAR", exchangeRate: 1, method: "cash",
-      note: "رد جزئي بعملة الأصل", createdBy: "periodic-drill", reversalOfId: paySar.payment!.id,
-    });
-    if (!payYer.payment || !paySar.payment) {
+    if (!payYer.payment || !paySar.payment || !payUsd.payment) {
       throw new Error("فشل إنشاء الدفعات الاصطناعية.");
     }
+    const refundSar = await dbMod.recordPayment({
+      patientId: p1.id, invoiceId: null, kind: "refund", amountMinor: 5000,
+      currency: "SAR", baseCurrency: "YER", exchangeRate: 660, method: "cash",
+      note: "رد جزئي بعملة الأصل", createdBy: "periodic-drill", reversalOfId: paySar.payment.id,
+    });
+    if (!refundSar.payment) throw new Error("فشل إنشاء الرد الاصطناعي.");
 
     await pool.query(
       `INSERT INTO prescriptions (patient_id, diagnosis, items, created_by)
@@ -414,6 +443,11 @@ async function runSyntheticMode(reportDir: string): Promise<number> {
       [expense.id, storedExpenseDoc.sizeBytes, storedExpenseDoc.sha256, storedExpenseDoc.key],
     );
 
+    const reversal = await dbMod.voidExpense(expense.id, {
+      actor: "periodic-drill", reason: "synthetic restore reversal",
+    });
+    if (!reversal.ok) throw new Error("فشل إنشاء قيد إبطال المصروف الاصطناعي.");
+
     const loginPhotoPng = buildValidStaticPng(64, 64);
     const loginPhotoAsset = await storeLoginPhoto(loginPhotoPng, "image/png");
     await pool.query(
@@ -421,6 +455,22 @@ async function runSyntheticMode(reportDir: string): Promise<number> {
        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
       [JSON.stringify(loginPhotoAsset)],
     );
+
+    // Source fixture is quiescent here: no concurrent writes run while the
+    // backup is captured. Capture an independent source witness before replay.
+    const sourceWitness = await captureSyntheticRestoreWitness(sql => pool.query(sql));
+    evidence.sourceWitness = sourceWitness;
+    const sarPayment = sourceWitness.finance.payments.find(row => row.currency === "SAR" && row.kind === "payment");
+    const sarRefund = sourceWitness.finance.payments.find(row => row.currency === "SAR" && row.kind === "refund");
+    const expenseReversal = sourceWitness.finance.expenses.find(row => row.is_reversal === true);
+    evidence.checks.signedCrossCurrencyFixtureVerified =
+      sarPayment?.base_currency === "YER" && sarPayment.native_minor === "20000"
+      && sarPayment.base_minor === "132000" && sarRefund?.native_minor === "-5000"
+      && sarRefund.base_minor === "-33000" && expenseReversal?.native_minor === "-5000"
+      && expenseReversal.base_minor === "-5000";
+    if (!evidence.checks.signedCrossCurrencyFixtureVerified) {
+      evidence.errors.push("The source fixture did not exercise exact signed FX amounts and expense reversal.");
+    }
 
     // 2) إنشاء نسخة احتياطية حقيقية كاملة والتحقق منها
     const { fullBackupBlocks } = await import("../lib/fullBackup");
@@ -542,20 +592,44 @@ async function runSyntheticMode(reportDir: string): Promise<number> {
       evidence.errors.push("عدم تطابق بصمة SHA-256 لأحد الملفات المستعادة.");
     }
 
-    // 6) تحقق العدّادات التسلسلية على القاعدة الهدف المعزولة
+    // 6) Compare exact source/target witnesses before any target-side patient
+    // creation can change the restored counts or sequence.
+    // The target is the disposable database generated in this command.
     const targetClient = new Client({ connectionString: targetUrl, ssl: false });
     await targetClient.connect();
+    let maxBefore = "";
     try {
-      const { rows: [maxBefore] } = await targetClient.query<{ m: string }>("SELECT MAX(id)::text AS m FROM patients");
-      const { rows: [inserted] } = await targetClient.query<{ id: number }>(
-        "INSERT INTO patients (patient_number, full_name) VALUES ('PDRILL-AFTER', 'مريض بعد الاستعادة') RETURNING id",
-      );
-      evidence.checks.sequencesResetVerified = inserted.id > Number(maxBefore.m);
-      if (!evidence.checks.sequencesResetVerified) {
-        evidence.errors.push("العدّاد التسلسلي لجدول المرضى لم يتجاوز أعلى معرّف بعد الاستعادة.");
+      const restoredWitness = await captureSyntheticRestoreWitness(sql => targetClient.query(sql));
+      evidence.restoredWitness = restoredWitness;
+      const comparison = compareSyntheticRestoreWitness(sourceWitness, restoredWitness);
+      Object.assign(evidence.checks, comparison);
+      for (const [key, matched] of Object.entries(comparison)) {
+        if (!matched) evidence.errors.push("Source/target restore witness mismatch: " + key);
       }
+      const max = await targetClient.query<{ m: string }>("SELECT MAX(id)::text AS m FROM patients");
+      maxBefore = max.rows[0].m;
     } finally {
       await targetClient.end().catch(() => {});
+    }
+    // Exercise the actual application file allocator on the restored target.
+    // Always restore the source process environment/pool after this synthetic
+    // write; no real or non-local database is reachable from this fixture.
+    const oldSkipSeed = process.env.SKIP_SEED;
+    await dbMod.resetPoolForTesting();
+    try {
+      process.env.DATABASE_URL = targetUrl;
+      process.env.SKIP_SEED = "true";
+      const nextPatient = await dbMod.createPatient({ ...patientFixture, fullName: "مريض بعد الاستعادة" });
+      evidence.checks.sequencesResetVerified = BigInt(nextPatient.id) > BigInt(maxBefore);
+      evidence.checks.nextFileNumberVerified = nextPatient.patientNumber === "P-07003";
+    } finally {
+      await dbMod.resetPoolForTesting();
+      process.env.DATABASE_URL = sourceUrl;
+      if (oldSkipSeed === undefined) delete process.env.SKIP_SEED;
+      else process.env.SKIP_SEED = oldSkipSeed;
+    }
+    if (!evidence.checks.sequencesResetVerified || !evidence.checks.nextFileNumberVerified) {
+      evidence.errors.push("Restored allocator did not preserve the retired patient-file high-water.");
     }
 
     // 7) تحقق التخطي الآمن (idempotency) عند إعادة التشغيل بدون force

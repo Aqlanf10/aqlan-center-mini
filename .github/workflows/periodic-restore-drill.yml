@@ -8,6 +8,9 @@ on:
   pull_request:
     paths:
       - ".github/workflows/periodic-restore-drill.yml"
+      - "scripts/periodic-restore-drill.ts"
+      - "scripts/synthetic-restore-witness.ts"
+      - "__tests__/synthetic-restore-witness.test.ts"
       - "scripts/verify-owner-proof-recovery.sh"
       - "schema/owner-proof-authority.sql"
 
