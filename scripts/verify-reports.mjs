@@ -37,15 +37,15 @@ async function seed() {
     [patientId],
   );
 
-  // خطة تقويم ببنودها.
+  // خطة تقويم ببنودها، في سنة التقرير الحالية وفق تاريخ العيادة.
   const service = await pool.query(
     `SELECT id, name FROM services WHERE name LIKE '%تقويم ثابت%' LIMIT 1`,
   );
   const orthoService = service.rows[0];
   const plan = await pool.query(
     `INSERT INTO treatment_plans (patient_id, title, total_minor, status, start_date, total_from_items)
-     VALUES ($1, 'خطة تحقق تقويم', 250000, 'active', '2026-08-01', true) RETURNING id`,
-    [patientId],
+     VALUES ($1, 'خطة تحقق تقويم', 250000, 'active', $2::date, true) RETURNING id`,
+    [patientId, TODAY],
   );
   const planId = plan.rows[0].id;
   await pool.query(
