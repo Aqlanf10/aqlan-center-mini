@@ -5,6 +5,9 @@ import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/sta
 import { getPool, getSettingsSafe } from "@/lib/db";
 import { SETTING_DEFAULTS } from "@/lib/settings";
 import { probeStorageReadiness } from "@/lib/storage-readiness";
+import { getBackupSettingsReadOnly } from "@/lib/backupReadOnly";
+import { resolveBackupRunConfig } from "@/lib/backupConfig";
+import { readBackupReadiness } from "@/lib/backup-readiness";
 
 export const dynamic = "force-dynamic";
 
@@ -276,15 +279,33 @@ export async function GET() {
       actionLabel: "فتح شاشة الصالة",
     });
 
-    // 8. النسخ الاحتياطي والأمان
+    // 8. نسخ التطبيق المحلية، النسخ المجدول، والاستعادة — ثلاث شهادات مستقلة.
+    const backupSettings = await getBackupSettingsReadOnly();
+    const backup = await readBackupReadiness({
+      volumeRoot: process.env.RAILWAY_VOLUME_MOUNT_PATH?.trim() ?? "",
+      baseConfig: backupSettings.ok ? resolveBackupRunConfig(backupSettings.settings) : null,
+    });
     checks.push({
       id: "backup_system",
       category: "security",
-      title: "النسخ الاحتياطي وتصدير البيانات",
-      description: "نظام تصدير النسخ الاحتياطية الكاملة والمشفرة بتنسيق SQL و JSON جاهز ويعمل بكفاءة.",
-      status: "pass",
-      actionHref: "/settings/export",
-      actionLabel: "تصدير نسخة الآن",
+      title: "النسخ الاحتياطية المحلية المتحققة",
+      ...backup.archive,
+      actionHref: "/settings/backup",
+      actionLabel: "مراجعة النسخ",
+    }, {
+      id: "backup_schedule",
+      category: "security",
+      title: "إتمام النسخ المجدول",
+      ...backup.schedule,
+      actionHref: "/settings/backup",
+      actionLabel: "مراجعة الجدولة",
+    }, {
+      id: "backup_restore_drill",
+      category: "security",
+      title: "اختبار الاستعادة المعزولة",
+      ...backup.restore,
+      actionHref: "/settings/backup",
+      actionLabel: "مراجعة اختبار الاستعادة",
     });
 
     /* (P2/S11) ما كان يوماً يخرج من /api/health للعابرين انتقل إلى هنا —
