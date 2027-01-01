@@ -116,13 +116,27 @@ describe("legacy writers cannot bypass tracked inventory when integration is ena
     expect(await clinicalState(visitId)).toEqual(clinicalBefore);
     expect((await db.getClinicalVisit(visitId))?.status).not.toBe("signed");
   });
-  it("retains legacy issue and signing while the private gate is off", async () => {
-    const f = await fixture();
+  it("does not let gate-off fallback issue held or expired tracked stock, but preserves untracked legacy issue/signing", async () => {
+    const f = await fixture(); // quarantined 100-unit lot, not legacy availability
     const visitId = await clinicalFixture([f.itemId]);
+    const expired = await fixture("accepted", "2027-12-31");
     vi.stubEnv("INVENTORY_INTEGRATION_ENABLED", "false");
     try {
-      expect(await db.createInventoryMovement({ itemId: f.itemId, kind: "out", qty: 1, createdBy: admin.username })).toMatchObject({ ok: true });
-      expect(await sign(visitId)).toMatchObject({ reason: null, materialsDeducted: 1 });
+      const before = await effects();
+      expect(await db.createInventoryMovement({ itemId: f.itemId, kind: "out", qty: 1, createdBy: admin.username })).toMatchObject({ ok: false });
+      await expect(sign(visitId)).rejects.toMatchObject({ code: "inventory_tracking_required" });
+      expect((await db.getInventoryItemDetail(f.itemId))?.item).toMatchObject({ balance: 100, availability: { usable: null, state: "tracked" } });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2028-01-02T12:00:00Z"));
+        expect(await db.createInventoryMovement({ itemId: expired.itemId, kind: "out", qty: 1, createdBy: admin.username })).toMatchObject({ ok: false });
+      } finally { vi.useRealTimers(); }
+      expect(await effects()).toEqual(before);
+      const item = await db.createInventoryItem({ name: `SYN-LEGACY-OFF-${key()}`, unit: "unit", category: "other", minLevel: 0, note: null, createdBy: admin.username });
+      expect(await db.createInventoryMovement({itemId:item.id,kind:"in",qty:10,createdBy:admin.username})).toMatchObject({ok:true});
+      const untrackedVisit = await clinicalFixture([item.id]);
+      expect(await db.createInventoryMovement({itemId:item.id,kind:"out",qty:1,createdBy:admin.username})).toMatchObject({ok:true});
+      expect(await sign(untrackedVisit)).toMatchObject({reason:null,materialsDeducted:1});
     } finally { vi.stubEnv("INVENTORY_INTEGRATION_ENABLED", "true"); }
   });
   it("does not block untracked legacy items when the private gate is on", async () => {

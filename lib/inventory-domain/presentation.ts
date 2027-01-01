@@ -44,6 +44,7 @@ const ALLOWLISTED_DOMAIN_ERROR_MESSAGES: Record<string, string> = {
   settlement_source_mismatch: "أرقام الاستهلاك المرسلة لا تطابق السجل الفعلي المؤكد في النظام.",
   invalid_period: "صيغة فترة المقارنة السنوية غير صالحة.",
   invalid_period_id: "صيغة فترة المقارنة السنوية غير صالحة.",
+  legacy_forward_allocation_reconciliation_required: "يتطلب هذا الصنف مطابقة موثقة لتخصيصات الصرف الجديدة مع الدفعات والمواقع قبل تحويله إلى العهد والمشتريات. لم تُسجّل تسوية تلقائية.",
   unresolved_historical_lineage: "يتعذر ربط الصرف التاريخي بدفعة سابقة مؤكدة دون تخمين بأثر رجعي.",
   negative_legacy_balance: "الرصيد التاريخي لا يكفي لتسوية حركات الصرف دون تخمين رصيد افتتاحي.",
   already_reconciled: "تمت تسوية الحركات التاريخية لهذا البند بالفعل.",

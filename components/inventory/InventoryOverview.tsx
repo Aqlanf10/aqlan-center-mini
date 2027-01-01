@@ -16,6 +16,7 @@ import {
   itemCategoryLabel,
   stockStatus,
   type BatchRemaining,
+  type LegacyInventoryAvailability,
   type MovementKind,
   type StockStatus,
 } from "@/lib/inventory";
@@ -33,6 +34,7 @@ interface InventoryItemView {
   isActive: boolean;
   balance: number;
   status: StockStatus;
+  availability?: LegacyInventoryAvailability;
 }
 
 interface Alerts {
@@ -72,14 +74,24 @@ const CATEGORIES = [
   { key: "other", label: "أخرى", icon: "✨" },
 ];
 
-const STATUS_CLASS: Record<StockStatus, string> = {
+type InventoryDisplayStatus = StockStatus | "unknown";
+const STATUS_CLASS: Record<InventoryDisplayStatus, string> = {
   out: "bg-red-50 text-red-700 border-red-200",
   low: "bg-amber-50 text-amber-700 border-amber-200",
   ok: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  unknown: "bg-slate-100 text-slate-700 border-slate-300",
 };
 
 const fmt = (n: number): string =>
   Number.isInteger(n) ? String(n) : String(Math.round(n * 1000) / 1000);
+
+function displayStatus(item: InventoryItemView): InventoryDisplayStatus {
+  return item.availability?.usable == null ? "unknown" : stockStatus(item.availability.usable, item.minLevel);
+}
+
+function canIssueQuantity(item: InventoryItemView | undefined, quantity: number): boolean {
+  return !!item?.isActive && item.availability?.usable != null && Number.isFinite(quantity) && quantity > 0 && quantity <= item.availability.usable;
+}
 
 export default function InventoryOverview({ integrationEnabled = false }: { integrationEnabled?: boolean }) {
   const session = useSession();
@@ -140,7 +152,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
 
   // Filters
   const [activeCategory, setActiveCategory] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<"all" | StockStatus>("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | InventoryDisplayStatus>("all");
   const [search, setSearch] = useState("");
 
   // نموذج بند جديد
@@ -178,12 +190,6 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   const movementKind = savedPurchase ? "in" : kind;
   const savedText = (field: string, draft: string) => savedPurchase ? String(savedPurchase[field] ?? "") : draft;
   const movementLocked = busy || !!purchase.attempt;
-
-  const today = useMemo(() => {
-    const now = new Date();
-    const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
-    return local.toISOString().slice(0, 10);
-  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -337,6 +343,10 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   const addMovement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy || movementInFlight.current || purchase.attempt || !detail || !qty) return;
+    if (kind === "out" && !canIssueQuantity(detail.item, Number(qty))) {
+      setMessage("الكمية المطلوبة تتجاوز الرصيد الصالح للصرف أو تعذر التحقق منه. أعد فحص الرصيد والصلاحية.");
+      return;
+    }
     const document = {
       kind, qty: Number(qty), expiryDate: kind === "in" && expiry ? expiry : null,
       unitCost: kind === "in" && unitCost.trim() !== "" ? unitCost : undefined,
@@ -399,7 +409,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
       const matchCat = activeCategory === "all" || item.category === activeCategory;
-      const status = stockStatus(item.balance, item.minLevel);
+      const status = displayStatus(item);
       const matchStatus = statusFilter === "all" || status === statusFilter;
       const matchSearch =
         !search.trim() ||
@@ -410,9 +420,10 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
   }, [items, activeCategory, statusFilter, search]);
 
   const healthSummary = useMemo(
-    () => calculateInventoryHealth(items, alerts.expired.length, alerts.soon.length),
+    () => calculateInventoryHealth(items.flatMap(item => item.availability?.usable == null ? [] : [{ balance: item.availability.usable, minLevel: item.minLevel }]), alerts.expired.length, alerts.soon.length),
     [items, alerts],
   );
+  const uncheckedCount = items.filter(item => item.isActive && (item.availability?.usable == null || (item.availability.undated ?? 0) > 0)).length;
 
   if (!canView) return <div className="p-5 text-sm"><p role="alert">ليس لديك صلاحية عرض المخزون.</p>{integrationEnabled && canViewSupplierFinance ? <a href="/inventory/suppliers">مالية الموردين</a> : null}</div>;
 
@@ -541,6 +552,10 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
               <span className="rounded-full border border-red-300 bg-red-100 px-3 py-1 text-xs font-extrabold text-red-800">
                 تعذّر التحقق من الحالة
               </span>
+            ) : uncheckedCount > 0 ? (
+              <span className="rounded-full border border-amber-300 bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-800">
+                {uncheckedCount} مادة تحتاج تحقق الصلاحية أو العهدة
+              </span>
             ) : (
               <span className={`rounded-full px-3 py-1 text-xs font-extrabold ${
                 healthSummary.healthScore >= 80 ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
@@ -554,12 +569,12 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
         </div>
         <div className="grid grid-cols-2 gap-2 pt-3 sm:grid-cols-4">
           <div className="rounded-xl bg-slate-50 p-2.5 text-center">
-            <p className="text-lg font-extrabold text-navy-900">{loading || error ? "—" : healthSummary.totalItems}</p>
+            <p className="text-lg font-extrabold text-navy-900">{loading || error ? "—" : items.length}</p>
             <p className="text-[10px] font-bold text-slate-500">إجمالي المواد</p>
           </div>
           <div className={`rounded-xl p-2.5 text-center ${!loading && !error && healthSummary.outOfStockCount > 0 ? "bg-red-50 text-red-800" : loading || error ? "bg-slate-50 text-slate-500" : "bg-emerald-50 text-emerald-800"}`}>
             <p className="text-lg font-extrabold">{loading || error ? "—" : healthSummary.outOfStockCount}</p>
-            <p className="text-[10px] font-bold">مواد نافدة (صفر)</p>
+            <p className="text-[10px] font-bold">مواد نافدة للصرف (صفر)</p>
           </div>
           <div className={`rounded-xl p-2.5 text-center ${!loading && !error && healthSummary.lowStockCount > 0 ? "bg-amber-50 text-amber-800" : "bg-slate-50 text-slate-600"}`}>
             <p className="text-lg font-extrabold">{loading || error ? "—" : healthSummary.lowStockCount}</p>
@@ -763,13 +778,14 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
           <div className="flex items-center gap-2">
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as "all" | StockStatus)}
+              onChange={(e) => setStatusFilter(e.target.value as "all" | InventoryDisplayStatus)}
               className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 outline-none"
             >
               <option value="all">كل الحالات ({items.length})</option>
               <option value="ok">متوفر</option>
               <option value="low">تحت حد الطلب</option>
               <option value="out">منتهي (نفد)</option>
+              <option value="unknown">يحتاج تحققًا</option>
             </select>
 
             <input
@@ -813,7 +829,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                 <tr className="border-b border-slate-100 bg-slate-50/80 font-bold text-slate-500">
                   <th className="px-4 py-3">المادة / البند</th>
                   <th className="px-4 py-3">التصنيف</th>
-                  <th className="px-4 py-3">الرصيد الفعلي</th>
+                  <th className="px-4 py-3">إجمالي الرصيد</th>
+                  <th className="px-4 py-3">الصالح للصرف</th>
                   <th className="px-4 py-3">حد الطلب</th>
                   <th className="px-4 py-3">الحالة</th>
                   <th className="px-4 py-3">أقرب صلاحية</th>
@@ -823,8 +840,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
               <tbody className="divide-y divide-slate-100">
                 {filteredItems.map((item) => {
                   const expiry = nearestExpiry(item.id);
-                  const expiryClass = expiry ? expiryState(expiry, today) : null;
-                  const currentStatus = stockStatus(item.balance, item.minLevel);
+                  const expiryClass = expiry && item.availability ? expiryState(expiry, item.availability.asOf) : null;
+                  const currentStatus = displayStatus(item);
                   const isSelected = detail?.item.id === item.id;
 
                   return (
@@ -840,6 +857,11 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                       <td className="px-4 py-3 font-black text-navy-900">
                         {fmt(item.balance)} <span className="text-[11px] font-normal text-slate-500">{item.unit}</span>
                       </td>
+                      <td className="px-4 py-3 font-bold text-navy-900" data-testid={`inventory-usable-${item.id}`}>
+                        {item.availability?.usable == null ? "غير متحقق" : fmt(item.availability.usable)} <span className="text-[11px] font-normal text-slate-500">{item.unit}</span>
+                        {item.availability?.expired ? <p className="text-[10px] text-red-700">منتهي الصلاحية: {fmt(item.availability.expired)}</p> : null}
+                        {item.availability?.undated ? <p className="text-[10px] text-amber-700">بلا تاريخ صلاحية: {fmt(item.availability.undated)}{item.availability.unavailableUndated ? " (غير متاح)" : ""}</p> : null}
+                      </td>
                       <td className="px-4 py-3 text-slate-500">{fmt(item.minLevel)}</td>
                       <td className="px-4 py-3">
                         <span
@@ -847,7 +869,7 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                             STATUS_CLASS[currentStatus]
                           }`}
                         >
-                          {STOCK_STATUS_LABEL[currentStatus]}
+                          {currentStatus === "unknown" ? (item.availability?.state === "tracked" ? "متتبع — راجع العهدة" : "يحتاج تحققًا") : STOCK_STATUS_LABEL[currentStatus]}
                         </span>
                       </td>
                       <td
@@ -897,9 +919,14 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-slate-500">
-                الرصيد الفعلي الحالي: <span className="font-extrabold text-navy-900">{fmt(detail.item.balance)} {detail.item.unit}</span>
+                إجمالي الرصيد: <span className="font-extrabold text-navy-900">{fmt(detail.item.balance)} {detail.item.unit}</span>
                 {detail.item.minLevel > 0 ? ` · حد الطلب: ${fmt(detail.item.minLevel)}` : ""}
               </p>
+              <p className="mt-1 text-xs font-bold text-navy-900" data-testid="inventory-detail-usable">
+                الصالح للصرف: {detail.item.availability?.usable == null ? "غير متحقق" : fmt(detail.item.availability.usable)} {detail.item.unit}
+                {detail.item.availability?.expired ? <span className="mr-2 text-red-700">منتهي: {fmt(detail.item.availability.expired)}</span> : null}
+              </p>
+              {detail.item.availability?.undated ? <p className="text-[11px] text-amber-700">بلا تاريخ صلاحية: {fmt(detail.item.availability.undated)} {detail.item.availability.unavailableUndated ? " (غير متاح للصرف)" : "(يلزم فحص العبوة ميدانيًا)"}</p> : null}
             </div>
             <div className="flex items-center gap-2">
               <OwnerRecordActionMenu
@@ -958,7 +985,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                   </span>
                   <input
                     type="number"
-                    min="0.001"
+                    min={movementKind === "adjust" ? -detail.item.balance : 0.001}
+                    max={movementKind === "out" ? (detail.item.availability?.usable ?? 0) : undefined}
                     step="any"
                     value={savedText("qty", qty)}
                     onChange={(e) => setQty(e.target.value)}
@@ -1057,9 +1085,13 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                 </label>
               </div>
 
+              {movementKind === "out" && (detail.item.availability?.usable == null || detail.item.availability.usable <= 0) ? (
+                <p role="status" className="text-xs font-bold text-red-700">لا تتوفر كمية صالحة للصرف مؤكدة. راجع الدفعات والصلاحية أو مسار العهدة قبل الاستهلاك.</p>
+              ) : null}
+              {movementKind === "adjust" ? <p className="text-xs text-slate-600">اكتب كمية سالبة للنقص أو الإتلاف الموثق، واذكر السبب.</p> : null}
               <button
                 type="submit"
-                disabled={movementLocked || !qty || (movementKind === "in" && !purchase.ready) || (movementKind === "adjust" && !reason.trim())}
+                disabled={movementLocked || !qty || (movementKind === "out" && !canIssueQuantity(detail.item, Number(qty))) || (movementKind === "in" && !purchase.ready) || (movementKind === "adjust" && (!reason.trim() || Number(qty) === 0))}
                 className="w-full rounded-xl bg-navy-800 py-2 text-xs font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
               >
                 تأكيد وقيد الحركة
@@ -1095,8 +1127,8 @@ function InventoryOverviewContent({ integrationEnabled }: { integrationEnabled: 
                             {MOVEMENT_LABEL[m.kind]}
                           </span>
                           <span className="font-extrabold text-navy-900">
-                            {m.kind === "out" ? "-" : "+"}
-                            {fmt(m.qty)} {detail.item.unit}
+                            {m.kind === "out" || m.qty < 0 ? "-" : "+"}
+                            {fmt(Math.abs(m.qty))} {detail.item.unit}
                           </span>
                         </div>
                         {m.reason ? <p className="mt-0.5 text-[11px] text-slate-500">{m.reason}</p> : null}

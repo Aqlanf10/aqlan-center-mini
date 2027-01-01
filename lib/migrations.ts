@@ -162,6 +162,7 @@ export const CRITICAL_SCHEMA_COLUMNS: Array<{ table: string; column: string; sin
   ].map(([table,column])=>({table,column,sinceVersion:"0063"})),
   { table: "payments", column: "idempotency_key", sinceVersion: "0003" },
   { table: "payments", column: "reversal_of_id", sinceVersion: "0003" },
+  { table: "inventory_movements", column: "legacy_issue_allocation", sinceVersion: "0178" },
 ];
 
 async function tableExists(client: DbClient, table: string): Promise<boolean> {

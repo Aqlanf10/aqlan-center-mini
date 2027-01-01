@@ -1,6 +1,7 @@
-import { legacyInventoryWriteRefusal } from "../inventory-domain/legacy-write-guard";
-import { withTransaction } from "../transactions";
-import { batchRemaining, deriveBalance, expiryState, stockStatus, validateMovement, type BatchResult, type MovementKind, type StockStatus } from "../inventory";
+import { legacyInventoryWriteRefusal, InventoryTrackingRequired } from "../inventory-domain/legacy-write-guard";
+import { withIsolation, withTransaction } from "../transactions";
+import { getLegacyInventoryHistory, inventoryClinicDay, legacyStockProjection, planLockedLegacyStockIssue, trackedInventoryItemIds } from "../inventory-domain/legacy-expiry-store";
+import { deriveBalance, expiryState, stockStatus, validateMovement, type BatchResult, type LegacyInventoryAvailability, type LegacyIssueAllocation, type MovementKind, type StockStatus } from "../inventory";
 import { costNow, issuedCostMinor, type CostedMovement } from "../inventoryCost";
 import { quantityAtoms, QUANTITY_SCALE } from "../inventory-domain/quantities";
 import { proportionalCostMinor } from "../inventory-domain/treatment-cost";
@@ -26,6 +27,7 @@ export interface InventoryItem {
   createdAt: Date;
   balance: number;
   status: StockStatus;
+  availability?: LegacyInventoryAvailability;
 }
 
 export interface InventoryMovement {
@@ -61,7 +63,7 @@ interface InventoryItemRow {
   balance?: string;
 }
 
-function toItem(row: InventoryItemRow): InventoryItem {
+function toItem(row: InventoryItemRow, availability?: LegacyInventoryAvailability): InventoryItem {
   const balance = Number(row.balance ?? 0);
   return {
     id: row.id,
@@ -74,7 +76,8 @@ function toItem(row: InventoryItemRow): InventoryItem {
     createdBy: row.created_by,
     createdAt: row.created_at,
     balance,
-    status: stockStatus(balance, Number(row.min_level)),
+    status: stockStatus(availability === undefined ? balance : (availability.usable ?? 0), Number(row.min_level)),
+    ...(availability ? { availability } : {}),
   };
 }
 
@@ -118,18 +121,32 @@ function toMovement(row: InventoryMovementRow): InventoryMovement {
 export const INVENTORY_BALANCE_SELECT = `
   COALESCE(SUM(CASE m.kind WHEN 'in' THEN m.qty WHEN 'out' THEN -m.qty ELSE m.qty END), 0)`;
 
-/** كل بنود المخزون بأرصدتها المشتقة وحالتها من حد الطلب. */
-export async function listInventoryItems(): Promise<InventoryItem[]> {
+/** One read snapshot and a batched movement-history read for the overview:
+ * do not recompute usable stock independently from accounting totals. */
+async function readInventoryProjection(today: string) {
   await ensureSchema();
-  const { rows } = await getPool().query<InventoryItemRow>(
-    `SELECT i.id, i.name, i.category, i.unit, i.min_level, i.note, i.is_active,
-            i.created_by, i.created_at, ${INVENTORY_BALANCE_SELECT} AS balance
-       FROM inventory_items i
-       LEFT JOIN inventory_movements m ON m.item_id = i.id
-      GROUP BY i.id
-      ORDER BY i.is_active DESC, i.name`,
-  );
-  return rows.map(toItem);
+  return withIsolation(getPool(), "REPEATABLE READ", async client => {
+    await client.query("SET TRANSACTION READ ONLY");
+    const { rows } = await client.query<InventoryItemRow>(
+      `SELECT i.id, i.name, i.category, i.unit, i.min_level, i.note, i.is_active,
+              i.created_by, i.created_at, ${INVENTORY_BALANCE_SELECT} AS balance
+         FROM inventory_items i
+         LEFT JOIN inventory_movements m ON m.item_id = i.id
+        GROUP BY i.id
+        ORDER BY i.is_active DESC, i.name`,
+    );
+    const itemIds = rows.map(row => row.id);
+    const history = await getLegacyInventoryHistory(client, itemIds);
+    const trackedItems = await trackedInventoryItemIds(client, itemIds);
+    return rows.map(row => {
+      const projection = legacyStockProjection(history.get(row.id) ?? [], Number(row.balance ?? 0), today, trackedItems.has(row.id));
+      return { item: toItem(row, projection.availability), batches: projection.batches };
+    });
+  });
+}
+
+export async function listInventoryItems(today: string = inventoryClinicDay()): Promise<InventoryItem[]> {
+  return (await readInventoryProjection(today)).map(entry => entry.item);
 }
 
 /** بند جديد — بلا رصيد ابتدائي عمدًا: البداية بحركة إدخال موثَّقة لا برقمٍ مفتعل. */
@@ -148,7 +165,8 @@ export async function createInventoryItem(input: {
        id, name, category, unit, min_level, note, is_active, created_by, created_at`,
     [input.name, input.category, input.unit, input.minLevel, input.note, input.createdBy],
   );
-  const item = toItem({ ...rows[0], balance: "0" });
+  const day = inventoryClinicDay();
+  const item = toItem({ ...rows[0], balance: "0" }, legacyStockProjection([], 0, day, false).availability);
   void recordAudit({
     action: "inventory.item", entity: "inventory_item", entityId: item.id,
     entityLabel: item.name,
@@ -201,12 +219,19 @@ export async function updateInventoryItem(
 }
 
 async function inventoryBalanceFor(id: number, row: InventoryItemRow): Promise<InventoryItem> {
-  const { rows } = await getPool().query<{ balance: string }>(
-    `SELECT ${INVENTORY_BALANCE_SELECT} AS balance
-       FROM inventory_items i LEFT JOIN inventory_movements m ON m.item_id = i.id
-      WHERE i.id = $1 GROUP BY i.id`, [id],
-  );
-  return toItem({ ...row, balance: rows[0]?.balance ?? "0" });
+  return withIsolation(getPool(), "REPEATABLE READ", async client => {
+    await client.query("SET TRANSACTION READ ONLY");
+    const { rows } = await client.query<{ balance: string }>(
+      `SELECT ${INVENTORY_BALANCE_SELECT} AS balance
+         FROM inventory_items i LEFT JOIN inventory_movements m ON m.item_id = i.id
+        WHERE i.id = $1 GROUP BY i.id`, [id],
+    );
+    const total = Number(rows[0]?.balance ?? "0");
+    const history = await getLegacyInventoryHistory(client, [id]);
+    const tracked = await trackedInventoryItemIds(client, [id]);
+    const projection = legacyStockProjection(history.get(id) ?? [], total, inventoryClinicDay(), tracked.has(id));
+    return toItem({ ...row, balance: rows[0]?.balance ?? "0" }, projection.availability);
+  });
 }
 
 /**
@@ -269,6 +294,18 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
   const check = validateMovement(input.kind, input.qty, input.reason ?? null, balance);
   if (!check.ok) {
     return { ok: false, message: check.message ?? "حركة غير مقبولة." };
+  }
+  let issueAllocation: LegacyIssueAllocation | null = null;
+  if (input.kind === "out") {
+    const planned = await planLockedLegacyStockIssue(client, input.itemId, balance, String(input.qty));
+    if (!planned.ok) {
+      return { ok: false, message: planned.tracked
+        ? new InventoryTrackingRequired().message
+        : planned.available === null
+          ? "تعذّر التحقق من الدفعات الصالحة للصرف. راجع جرد المادة قبل الصرف."
+          : `الرصيد الصالح للصرف (${planned.available}) لا يكفي ${input.qty} — لا تُصرف المواد المنتهية الصلاحية أو غير الموثّقة عند لزوم الصلاحية.` };
+    }
+    issueAllocation = planned.allocation;
   }
   const expiry = input.kind === "in" && input.expiryDate ? input.expiryDate : null;
   /* التكلفة تكتب للشراء وحده: الردّ والصرف والتسوية تُقيَّم بالمشتقّ لا بثمنٍ
@@ -333,8 +370,8 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
   const { rows: inserted } = await client.query<InventoryMovementRow>(
     `INSERT INTO inventory_movements
        (item_id, kind, qty, expiry_date, reason, visit_id, patient_id, created_by,
-        unit_cost_minor, is_return, party_id, payable_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint, $10, $11::int, $12::int)
+        unit_cost_minor, is_return, party_id, payable_id, legacy_issue_allocation)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint, $10, $11::int, $12::int, $13::jsonb)
      RETURNING id, item_id, kind, qty, expiry_date::text AS expiry_date, reason, visit_id, created_by,
                created_at, unit_cost_minor, is_return, party_id, payable_id`,
     [
@@ -342,6 +379,7 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
       input.kind === "adjust" ? input.qty : Math.abs(input.qty),
       expiry, input.reason ?? null, input.visitId ?? null, input.patientId ?? null,
       input.createdBy, unitCost, isReturn, supplier?.id ?? null, payableId,
+      issueAllocation === null ? null : JSON.stringify(issueAllocation),
     ],
   );
   const movement = toMovement(inserted[0]);
@@ -354,6 +392,7 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
       الرصيد_قبل: balance, الرصيد_بعد: balanceAfter,
       ...(movement.kind === "adjust" ? { السبب: movement.reason } : {}),
       ...(expiry ? { الصلاحية: expiry } : {}),
+      ...(issueAllocation ? { تاريخ_فحص_الصلاحية: issueAllocation.issuedOn, عدد_مصادر_الصرف: issueAllocation.sources.length } : {}),
       ...(unitCost != null ? { تكلفة_الوحدة: unitCost } : {}),
       ...(isReturn ? { نوع_الحركة: "ردُّ مصروف" } : {}),
       ...(supplier ? { المورّد: supplier.name, التزام_المورّد: payableId } : {}),
@@ -430,29 +469,38 @@ export async function listInventoryMovements(itemId: number, limit: number | nul
   return rows.map(toMovement);
 }
 
-/** بند بأرشيفه: الرصيد المشتق، وسجل الحركات، ودفعات الصلاحية بما بقي فيها (FEFO). */
+/** بند بأرشيفه: one read snapshot for accounting balance, movement display
+ * and the durable forward allocation/expiry projection. */
 export async function getInventoryItemDetail(id: number): Promise<{
   item: InventoryItem;
   movements: InventoryMovement[];
   batches: BatchResult;
 } | null> {
   await ensureSchema();
-  const { rows } = await getPool().query<InventoryItemRow>(
-    `SELECT i.id, i.name, i.category, i.unit, i.min_level, i.note, i.is_active,
-            i.created_by, i.created_at, ${INVENTORY_BALANCE_SELECT} AS balance
-       FROM inventory_items i LEFT JOIN inventory_movements m ON m.item_id = i.id
-      WHERE i.id = $1 GROUP BY i.id`, [id],
-  );
-  if (!rows[0]) return null;
-  const allMovements = await listInventoryMovements(id, null);
-  const movements = allMovements.slice(0, 200);
-  const batches = batchRemaining(
-    [...allMovements].reverse().map((m) => ({
-      id: m.id, kind: m.kind, qty: m.qty,
-      expiryDate: m.expiryDate, createdAt: m.createdAt.toISOString(),
-    })),
-  );
-  return { item: toItem(rows[0]), movements, batches };
+  const today = inventoryClinicDay();
+  return withIsolation(getPool(), "REPEATABLE READ", async client => {
+    await client.query("SET TRANSACTION READ ONLY");
+    const { rows } = await client.query<InventoryItemRow>(
+      `SELECT i.id, i.name, i.category, i.unit, i.min_level, i.note, i.is_active,
+              i.created_by, i.created_at, ${INVENTORY_BALANCE_SELECT} AS balance
+         FROM inventory_items i LEFT JOIN inventory_movements m ON m.item_id = i.id
+        WHERE i.id = $1 GROUP BY i.id`, [id],
+    );
+    if (!rows[0]) return null;
+    const movementRows = await client.query<InventoryMovementRow>(
+      `SELECT id, item_id, kind, qty, expiry_date, reason, visit_id, created_by, created_at,
+              unit_cost_minor, is_return
+         FROM inventory_movements WHERE item_id = $1 ORDER BY id DESC LIMIT 200`, [id],
+    );
+    const history = await getLegacyInventoryHistory(client, [id]);
+    const tracked = await trackedInventoryItemIds(client, [id]);
+    const projection = legacyStockProjection(history.get(id) ?? [], Number(rows[0].balance ?? 0), today, tracked.has(id));
+    return {
+      item: toItem(rows[0], projection.availability),
+      movements: movementRows.rows.map(toMovement),
+      batches: { batches: projection.batches, adjustTotal: projection.adjustTotal },
+    };
+  });
 }
 
 export interface InventoryBatchAlert {
@@ -471,43 +519,36 @@ export interface InventoryAlerts {
 
 /**
  * ما يستحق انتباهًا اليوم: بنود تحت حد الطلب أو منتهية، ودفعات انتهت وما زال
- * فيها بقيّة، ودفعات تقارب انتهاءها خلال ثلاثين يومًا. البقايا تُشتق FEFO على
- * الحركات نفسها — فلا يُنذر النظام عن دفعة استُهلكت أصلًا.
+ * فيها بقيّة، ودفعات تقارب انتهاءها ضمن نافذة المركز. البقايا القديمة تُشتق FEFO؛
+ * الصرف الجديد يُقرأ من شاهد التخصيص المحفوظ ولا ينقل الاستهلاك بأثر رجعي.
  */
-export async function inventoryAlerts(today: string): Promise<InventoryAlerts> {
+export async function inventoryStockOverview(today: string): Promise<{ items: InventoryItem[]; alerts: InventoryAlerts }> {
   await ensureSchema();
-  /* مهلة «يقارب الانتهاء» من الإعداد `inventory.expiry_soon_days`. */
   const settings = await getSettings();
   const expirySoonDays = Number(settings["inventory.expiry_soon_days"]);
-  const items = await listInventoryItems();
+  const entries = await readInventoryProjection(today);
+  const items = entries.map(entry => entry.item);
   const lowItems = items
-    .filter((i) => i.isActive && i.status !== "ok")
-    .map((i) => ({ id: i.id, name: i.name, balance: i.balance, minLevel: i.minLevel, status: i.status }));
-
-  /* (INV-AUDIT) نافذة البحث هي مهلة الإعداد نفسها — كانت ٣٠ يومًا ثابتة فتضيع دفعاتٌ
-     تقع بين ٣٠ والمهلة المضبوطة. */
-  const windowDays = Number.isFinite(expirySoonDays) && expirySoonDays > 0 ? Math.ceil(expirySoonDays) : 30;
-  const withExpiry = await getPool().query<{ item_id: number }>(
-    `SELECT DISTINCT item_id FROM inventory_movements
-      WHERE kind = 'in' AND expiry_date IS NOT NULL AND expiry_date <= ($1::date + $2::int)`,
-    [today, windowDays],
-  );
+    .filter(item => item.isActive && item.availability?.usable != null && item.status !== "ok")
+    .map(item => ({ id: item.id, name: item.name, balance: item.availability!.usable!, minLevel: item.minLevel, status: item.status }));
   const expired: InventoryBatchAlert[] = [];
   const soon: InventoryBatchAlert[] = [];
-  for (const { item_id } of withExpiry.rows) {
-    const detail = await getInventoryItemDetail(item_id);
-    if (!detail || !detail.item.isActive) continue;
-    for (const batch of detail.batches.batches) {
-      if (!batch.expiryDate || batch.remaining <= 0.001) continue;
+  for (const { item, batches } of entries) {
+    // The legacy FEFO reconstruction is not a valid canonical location/lot read.
+    if (!item.isActive || item.availability?.state !== "legacy") continue;
+    for (const batch of batches) {
+      if (!batch.expiryDate || batch.remaining <= 0) continue;
       const state = expiryState(batch.expiryDate, today, expirySoonDays);
-      if (state === "expired") {
-        expired.push({ itemId: item_id, itemName: detail.item.name, batchId: batch.id, expiryDate: batch.expiryDate, remaining: batch.remaining });
-      } else if (state === "soon") {
-        soon.push({ itemId: item_id, itemName: detail.item.name, batchId: batch.id, expiryDate: batch.expiryDate, remaining: batch.remaining });
-      }
+      const alert = { itemId: item.id, itemName: item.name, batchId: batch.id, expiryDate: batch.expiryDate, remaining: batch.remaining };
+      if (state === "expired") expired.push(alert);
+      else if (state === "soon") soon.push(alert);
     }
   }
-  return { lowItems, expired, soon };
+  return { items, alerts: { lowItems, expired, soon } };
+}
+
+export async function inventoryAlerts(today: string): Promise<InventoryAlerts> {
+  return (await inventoryStockOverview(today)).alerts;
 }
 
 // ─── قيمة المخزون وتكلفته (WAC — من مستودع الوكيل الآخر) ─────────────────────

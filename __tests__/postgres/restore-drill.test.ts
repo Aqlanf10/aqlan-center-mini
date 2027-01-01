@@ -58,6 +58,7 @@ interface Dataset {
   labOrderId: number;
   payableId: number;
   wacBefore: { qty: number; valueMinor: number; unitCostMinor: number | null };
+  stockWitnessBefore: unknown;
 }
 
 let dataset: Dataset;
@@ -157,7 +158,9 @@ beforeAll(async () => {
     labOrderId: labOrder.id,
     payableId: payable.id,
     wacBefore: costNow(movements),
+    stockWitnessBefore: (await pool.query("SELECT legacy_issue_allocation FROM inventory_movements WHERE item_id=$1 AND kind='out'", [item.id])).rows[0].legacy_issue_allocation,
   };
+  expect(dataset.stockWitnessBefore).toMatchObject({version:1,sources:[{movementId:expect.any(Number),quantity:"7"}]});
   expect(dataset.wacBefore.qty).toBe(43); // 50 داخل - 7 خارج
 
   // ── النسخة الاحتياطية الكاملة (تدفق fullBackup الحقيقي + gzip كما في مسار API)
@@ -283,7 +286,7 @@ describe("تدريب الاستعادة الكامل (قاعدة معزولة + 
     await client.connect();
     try {
       const { rows } = await client.query(
-        `SELECT kind, qty, unit_cost_minor, is_return FROM inventory_movements
+        `SELECT kind, qty, unit_cost_minor, is_return, legacy_issue_allocation FROM inventory_movements
           WHERE item_id = $1 ORDER BY id`, [dataset.inventoryItemId],
       );
       const movements = rows.map((row) => ({
@@ -291,6 +294,7 @@ describe("تدريب الاستعادة الكامل (قاعدة معزولة + 
         unitCostMinor: row.unit_cost_minor === null ? null : Number(row.unit_cost_minor),
         isReturn: Boolean(row.is_return),
       }));
+      expect(rows.find(row => row.kind === "out")?.legacy_issue_allocation).toEqual(dataset.stockWitnessBefore);
       const wacAfter = costNow(movements);
       expect(wacAfter.qty).toBe(dataset.wacBefore.qty);
       expect(wacAfter.valueMinor).toBe(dataset.wacBefore.valueMinor);

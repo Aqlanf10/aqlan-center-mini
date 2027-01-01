@@ -15,6 +15,7 @@ import { ORTHO_PRIVACY_PERMISSIONS_MIGRATION } from "./ortho-privacy-schema";
 import { ORTHO_ADVANCED_WORKSPACE_MIGRATION } from "./ortho-advanced-workspace-schema";
 import { OWNER_CLINICIAN_BINDING_MIGRATION } from "./owner-clinician-binding-schema";
 import { FULL_BACKUP_GRANT_MIGRATION } from "./full-backup-grant-schema";
+import { LEGACY_INVENTORY_EXPIRY_MIGRATION } from "./legacy-inventory-expiry-schema";
 import { OWNER_USER_TRASH_GUARD_MIGRATION } from "./owner-user-trash-schema";
 import { ORTHO_CEPH_SINGLE_CLINICIAN_MIGRATION } from "./ortho-ceph-single-clinician-schema";
 import { PATIENT_PORTAL_POLICIES_SQL, PATIENT_PORTAL_SECURITY_SQL } from "./patient-portal-security-schema";
@@ -39,7 +40,9 @@ import { INVOICED_SERVICE_CATEGORY_GUARD_SQL } from "./invoiced-service-category
 import { ORTHO_WORKSPACE_SQL } from "./ortho-workspace-schema";
 import { LAB_SHADE_SPECIFICATION_SQL } from "./lab-shade-schema";
 import { parseLabShadeSpecification, readLabShadeSpecification, type LabShadeSpecification } from "./lab-shades";
-import { guardLegacyClinicalMaterials } from "./inventory-domain/legacy-write-guard";
+import { guardLegacyClinicalMaterials, InventoryTrackingRequired } from "./inventory-domain/legacy-write-guard";
+import { planLockedLegacyStockIssue } from "./inventory-domain/legacy-expiry-store";
+import { quantityAtoms as inventoryQuantityAtoms, quantityText as inventoryQuantityText } from "./inventory-domain/quantities";
 import { PLANNED_REBOOK_GENERATION_SQL, PLANNED_REBOOK_BLOCK_REASON_SQL, PLANNED_REBOOK_REASONS, type PlannedRebookBlockReason } from "./planned-visit-rebooking-contract";
 import { counterIdentifierBigintSql } from "./counter-identifier-sql";
 import { PATIENT_APPOINTMENT_HISTORY_SQL } from "./patient-appointment-history-schema";
@@ -2137,6 +2140,7 @@ export function ensureSchema(): Promise<void> {
       STAFF_SESSION_LOGOUT_REVOCATIONS_MIGRATION,
       OWNER_USER_TRASH_GUARD_MIGRATION,
       FULL_BACKUP_GRANT_MIGRATION,
+      LEGACY_INVENTORY_EXPIRY_MIGRATION,
     ]);
     await applyRuntimeMigrationFiles(getPool(), [{ version: "0067", name: "patient_appointment_history_index", filename: "0067_patient_appointment_history_index.sql", sql: PATIENT_APPOINTMENT_HISTORY_SQL, checksum: checksumOf(PATIENT_APPOINTMENT_HISTORY_SQL) }]);
 
@@ -17411,8 +17415,8 @@ async function createAutoLabOrders(input: {
  */
 export class InventoryShortage extends Error {
   constructor(readonly itemName: string, readonly available: number, readonly required: number) {
-    super(`المخزون لا يكفي للخصم التلقائي: «${itemName}» — المتاح ${available} والمطلوب ${Number(required.toFixed(3))}. `
-      + "سجّل الإدخال أو تسوية الجرد من شاشة المخزون ثم وقّع الزيارة.");
+    super(`المخزون الصالح للصرف لا يكفي للخصم التلقائي: «${itemName}» — المتاح ${available} والمطلوب ${Number(required.toFixed(3))}. `
+      + "راجع الصلاحية والجرد أو سجّل إدخالًا صالحًا ثم وقّع الزيارة.");
     this.name = "InventoryShortage";
   }
 }
@@ -17461,18 +17465,19 @@ async function deductServiceMaterials(input: {
   }).map(mapping => mapping.item_id));
 
   let movements = 0;
-  for (const mapping of mappings) {
+  // Item IDs provide a stable acquisition order even when the private feature
+  // gate is off. The canonical guard (when enabled) retains its NOWAIT boundary.
+  for (const mapping of [...mappings].sort((a, b) => a.item_id - b.item_id || a.service_id - b.service_id)) {
     const executed = qtyByService.get(mapping.service_id) ?? 0;
     if (executed <= 0) continue;
     const qty = Number(mapping.qty_per_unit) * executed;
     if (!Number.isFinite(qty) || qty <= 0) continue;
+    // Procedure quantities were normalized to integers. Match the precise
+    // NUMERIC(12,3) quantity that will actually be inserted, not a rounded
+    // binary floating point product. An unsupported quantity fails closed.
+    if (!Number.isSafeInteger(executed)) throw new InventoryShortage(mapping.item_name, 0, qty);
+    const exactQty = inventoryQuantityText(inventoryQuantityAtoms(mapping.qty_per_unit) * BigInt(executed));
 
-    /* (P1.9) قفلٌ وتحقق رصيد قبل الخصم التلقائي: كان الإدراج بلا FOR UPDATE
-       ولا فحص مخزون — فتوقيع زيارتين متزامنتين على خدمة تستهلك نفس المادة
-       يخصمان معًا فوق رصيدٍ لا يكفي أحدهما (oversell صامت لا يكتشفه أحد).
-       القفل الصفّي يرتّب المتزامنين، والتحقق يرفض الثاني إن لم يبقَ ما يكفي.
-       التوقيع نفسه idempotent بقفل زيارة مستقل، فهذا الحارس للسباقات
-       **بين زيارات مختلفة** على المادة نفسها. */
     await input.client.query(
       `SELECT 1 FROM inventory_items WHERE id = $1 FOR UPDATE`, [mapping.item_id],
     );
@@ -17483,16 +17488,18 @@ async function deductServiceMaterials(input: {
       [mapping.item_id],
     );
     const balance = Number(balanceRows[0]?.balance ?? 0);
-    if (balance < qty) {
-      throw new InventoryShortage(mapping.item_name, balance, qty);
+    const planned = await planLockedLegacyStockIssue(input.client, mapping.item_id, balance, exactQty);
+    if (!planned.ok) {
+      if (planned.tracked) throw new InventoryTrackingRequired();
+      throw new InventoryShortage(mapping.item_name, planned.available ?? 0, Number(exactQty));
     }
 
     const { rowCount } = await input.client.query(
-      `INSERT INTO inventory_movements (item_id, kind, qty, reason, visit_id, patient_id, created_by)
-       VALUES ($1, 'out', $2, $3, $4, $5, $6)`,
-      [mapping.item_id, qty,
+      `INSERT INTO inventory_movements (item_id, kind, qty, reason, visit_id, patient_id, created_by, legacy_issue_allocation)
+       VALUES ($1, 'out', $2::numeric, $3, $4, $5, $6, $7::jsonb)`,
+      [mapping.item_id, exactQty,
        `${AUTO_MATERIAL_REASON_PREFIX}${mapping.item_name} (${mapping.unit})`,
-       input.visitId, input.patientId, input.signedBy],
+       input.visitId, input.patientId, input.signedBy, JSON.stringify(planned.allocation)],
     );
     movements += rowCount ?? 0;
   }
@@ -23625,6 +23632,7 @@ export {
   listInventoryMovements,
   getInventoryItemDetail,
   inventoryAlerts,
+  inventoryStockOverview,
   inventoryValue,
   issuedCostForPatient,
 } from "./db-domains/inventory";
