@@ -17495,11 +17495,11 @@ async function deductServiceMaterials(input: {
     }
 
     const { rowCount } = await input.client.query(
-      `INSERT INTO inventory_movements (item_id, kind, qty, reason, visit_id, patient_id, created_by, legacy_issue_allocation)
-       VALUES ($1, 'out', $2::numeric, $3, $4, $5, $6, $7::jsonb)`,
+      `INSERT INTO inventory_movements (item_id, kind, qty, reason, visit_id, patient_id, created_by, legacy_issue_allocation, created_at)
+       VALUES ($1, 'out', $2::numeric, $3, $4, $5, $6, $7::jsonb, $8::timestamptz)`,
       [mapping.item_id, exactQty,
        `${AUTO_MATERIAL_REASON_PREFIX}${mapping.item_name} (${mapping.unit})`,
-       input.visitId, input.patientId, input.signedBy, JSON.stringify(planned.allocation)],
+       input.visitId, input.patientId, input.signedBy, JSON.stringify(planned.allocation), planned.issuedAt],
     );
     movements += rowCount ?? 0;
   }

@@ -1,6 +1,6 @@
 import { legacyInventoryWriteRefusal, InventoryTrackingRequired } from "../inventory-domain/legacy-write-guard";
 import { withIsolation, withTransaction } from "../transactions";
-import { getLegacyInventoryHistory, inventoryClinicDay, legacyStockProjection, planLockedLegacyStockIssue, trackedInventoryItemIds } from "../inventory-domain/legacy-expiry-store";
+import { explicitLegacyExpiryRequiredIds, getLegacyInventoryHistory, inventoryClinicDay, legacyStockProjection, planLockedLegacyStockIssue, trackedInventoryItemIds } from "../inventory-domain/legacy-expiry-store";
 import { deriveBalance, expiryState, stockStatus, validateMovement, type BatchResult, type LegacyInventoryAvailability, type LegacyIssueAllocation, type MovementKind, type StockStatus } from "../inventory";
 import { costNow, issuedCostMinor, type CostedMovement } from "../inventoryCost";
 import { quantityAtoms, QUANTITY_SCALE } from "../inventory-domain/quantities";
@@ -138,8 +138,9 @@ async function readInventoryProjection(today: string) {
     const itemIds = rows.map(row => row.id);
     const history = await getLegacyInventoryHistory(client, itemIds);
     const trackedItems = await trackedInventoryItemIds(client, itemIds);
+    const expiryRequired = await explicitLegacyExpiryRequiredIds(client, itemIds.filter(id => !trackedItems.has(id)));
     return rows.map(row => {
-      const projection = legacyStockProjection(history.get(row.id) ?? [], Number(row.balance ?? 0), today, trackedItems.has(row.id));
+      const projection = legacyStockProjection(history.get(row.id) ?? [], Number(row.balance ?? 0), today, trackedItems.has(row.id), expiryRequired.has(row.id));
       return { item: toItem(row, projection.availability), batches: projection.batches };
     });
   });
@@ -229,7 +230,8 @@ async function inventoryBalanceFor(id: number, row: InventoryItemRow): Promise<I
     const total = Number(rows[0]?.balance ?? "0");
     const history = await getLegacyInventoryHistory(client, [id]);
     const tracked = await trackedInventoryItemIds(client, [id]);
-    const projection = legacyStockProjection(history.get(id) ?? [], total, inventoryClinicDay(), tracked.has(id));
+    const policy = await explicitLegacyExpiryRequiredIds(client, tracked.has(id) ? [] : [id]);
+    const projection = legacyStockProjection(history.get(id) ?? [], total, inventoryClinicDay(), tracked.has(id), policy.has(id));
     return toItem({ ...row, balance: rows[0]?.balance ?? "0" }, projection.availability);
   });
 }
@@ -296,6 +298,7 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
     return { ok: false, message: check.message ?? "حركة غير مقبولة." };
   }
   let issueAllocation: LegacyIssueAllocation | null = null;
+  let issueInstant: Date | null = null;
   if (input.kind === "out") {
     const planned = await planLockedLegacyStockIssue(client, input.itemId, balance, String(input.qty));
     if (!planned.ok) {
@@ -306,6 +309,7 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
           : `الرصيد الصالح للصرف (${planned.available}) لا يكفي ${input.qty} — لا تُصرف المواد المنتهية الصلاحية أو غير الموثّقة عند لزوم الصلاحية.` };
     }
     issueAllocation = planned.allocation;
+    issueInstant = planned.issuedAt;
   }
   const expiry = input.kind === "in" && input.expiryDate ? input.expiryDate : null;
   /* التكلفة تكتب للشراء وحده: الردّ والصرف والتسوية تُقيَّم بالمشتقّ لا بثمنٍ
@@ -370,8 +374,8 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
   const { rows: inserted } = await client.query<InventoryMovementRow>(
     `INSERT INTO inventory_movements
        (item_id, kind, qty, expiry_date, reason, visit_id, patient_id, created_by,
-        unit_cost_minor, is_return, party_id, payable_id, legacy_issue_allocation)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint, $10, $11::int, $12::int, $13::jsonb)
+        unit_cost_minor, is_return, party_id, payable_id, legacy_issue_allocation, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint, $10, $11::int, $12::int, $13::jsonb, COALESCE($14::timestamptz, NOW()))
      RETURNING id, item_id, kind, qty, expiry_date::text AS expiry_date, reason, visit_id, created_by,
                created_at, unit_cost_minor, is_return, party_id, payable_id`,
     [
@@ -379,7 +383,7 @@ export async function createInventoryMovementInTransaction(client: DbClient, inp
       input.kind === "adjust" ? input.qty : Math.abs(input.qty),
       expiry, input.reason ?? null, input.visitId ?? null, input.patientId ?? null,
       input.createdBy, unitCost, isReturn, supplier?.id ?? null, payableId,
-      issueAllocation === null ? null : JSON.stringify(issueAllocation),
+      issueAllocation === null ? null : JSON.stringify(issueAllocation), issueInstant,
     ],
   );
   const movement = toMovement(inserted[0]);
@@ -494,7 +498,8 @@ export async function getInventoryItemDetail(id: number): Promise<{
     );
     const history = await getLegacyInventoryHistory(client, [id]);
     const tracked = await trackedInventoryItemIds(client, [id]);
-    const projection = legacyStockProjection(history.get(id) ?? [], Number(rows[0].balance ?? 0), today, tracked.has(id));
+    const policy = await explicitLegacyExpiryRequiredIds(client, tracked.has(id) ? [] : [id]);
+    const projection = legacyStockProjection(history.get(id) ?? [], Number(rows[0].balance ?? 0), today, tracked.has(id), policy.has(id));
     return {
       item: toItem(rows[0], projection.availability),
       movements: movementRows.rows.map(toMovement),

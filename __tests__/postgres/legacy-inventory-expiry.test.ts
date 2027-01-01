@@ -4,6 +4,7 @@ import { Client } from "pg";
 import { LEGACY_INVENTORY_EXPIRY_SQL } from "../../lib/legacy-inventory-expiry-schema";
 import { assertRealPostgresUrl, createIsolatedDatabase, stubPostgresEnv } from "./_setup";
 import { signerDoctorPartyId } from "./_signer";
+import { resolveClinicZone } from "../../lib/clinicZone";
 import { inventoryClinicDay } from "../../lib/inventory-domain/legacy-expiry-store";
 
 assertRealPostgresUrl();
@@ -16,6 +17,7 @@ const db = await import("../../lib/db");
 
 const actor = "SYN-EXPIRY";
 const today = inventoryClinicDay();
+const clinicZone = resolveClinicZone(process.env.CLINIC_TIME_ZONE);
 const day = (offset: number) => new Date(Date.parse(today + "T00:00:00Z") + offset * 86400000).toISOString().slice(0, 10);
 
 beforeAll(async () => { await db.ensureSchema(); }, 180_000);
@@ -105,7 +107,7 @@ describe("PG18 durable legacy stock expiry", () => {
     expect(await witness(id)).toEqual([
       { id:expired, kind:"in",qty:"10.000",legacy_issue_allocation:null },
       { id:valid, kind:"in",qty:"4.000",legacy_issue_allocation:null },
-      { id:expect.any(Number), kind:"out",qty:"2.000",legacy_issue_allocation:{version:1,issuedOn:today,sources:[{movementId:valid,quantity:"2"}]} },
+      { id:expect.any(Number), kind:"out",qty:"2.000",legacy_issue_allocation:{version:1,issuedOn:today,clinicZone,requiresExpiry:true,sources:[{movementId:valid,quantity:"2"}]} },
     ]);
     expect((await db.getInventoryItemDetail(id))?.item).toMatchObject({balance:12,availability:{usable:2,expired:10}});
     expect((await db.inventoryAlerts(today)).expired.find(alert=>alert.itemId===id)?.remaining).toBe(10);
@@ -126,12 +128,20 @@ describe("PG18 durable legacy stock expiry", () => {
     const before = await witness(id);
     const issue = before.find(row=>row.kind==="out")!;
     await expect(db.getPool().query("UPDATE inventory_movements SET legacy_issue_allocation=NULL WHERE id=$1", [issue.id])).rejects.toThrow("legacy_inventory_issue_allocation_immutable");
+    for (const protectedId of [valid,issue.id]) {
+      for (const update of ["item_id="+foreign,"kind='adjust'","qty=99","expiry_date='2099-10-01'","is_return=TRUE","created_at='2000-01-01'"]) {
+        await expect(db.getPool().query(`UPDATE inventory_movements SET ${update} WHERE id=$1`,[protectedId])).rejects.toThrow();
+      }
+      await expect(db.getPool().query("DELETE FROM inventory_movements WHERE id=$1",[protectedId])).rejects.toThrow();
+    }
     for (const marker of [
-      {version:1,issuedOn:today,sources:[{movementId:other,quantity:"1"}]},
-      {version:1,issuedOn:today,sources:[{movementId:expired,quantity:"1"}]},
-      {version:1,issuedOn:today,sources:[{movementId:valid,quantity:"0.1"}]},
-      {version:1,issuedOn:today,sources:[{movementId:valid,quantity:"1.0001"}]},
-      {version:1,issuedOn:today,sources:[{movementId:valid,quantity:"0.5"},{movementId:valid,quantity:"0.5"}]},
+      {version:1,issuedOn:day(-3),clinicZone,requiresExpiry:true,sources:[{movementId:expired,quantity:"1"}]},
+      {version:1,issuedOn:today,clinicZone:"Invalid/Zone",requiresExpiry:true,sources:[{movementId:valid,quantity:"1"}]},
+      {version:1,issuedOn:today,clinicZone,requiresExpiry:true,sources:[{movementId:other,quantity:"1"}]},
+      {version:1,issuedOn:today,clinicZone,requiresExpiry:true,sources:[{movementId:expired,quantity:"1"}]},
+      {version:1,issuedOn:today,clinicZone,requiresExpiry:true,sources:[{movementId:valid,quantity:"0.1"}]},
+      {version:1,issuedOn:today,clinicZone,requiresExpiry:true,sources:[{movementId:valid,quantity:"1.0001"}]},
+      {version:1,issuedOn:today,clinicZone,requiresExpiry:true,sources:[{movementId:valid,quantity:"0.5"},{movementId:valid,quantity:"0.5"}]},
     ]) {
       await expect(db.getPool().query("INSERT INTO inventory_movements(item_id,kind,qty,created_by,legacy_issue_allocation) VALUES($1,'out',1,$2,$3::jsonb)",[id,actor,JSON.stringify(marker)])).rejects.toThrow("legacy_inventory_issue_allocation");
     }
@@ -161,10 +171,12 @@ describe("PG18 durable legacy stock expiry", () => {
     const manualSucceeded = manual.status === "fulfilled" && manual.value.ok;
     const clinicalSucceeded = automatic.status === "fulfilled" && automatic.value.reason === null;
     expect(Number(manualSucceeded) + Number(clinicalSucceeded)).toBe(1);
-    if (!clinicalSucceeded && automatic.status === "rejected") expect(automatic.reason).toBeInstanceOf(db.InventoryShortage);
+    if (!clinicalSucceeded && automatic.status === "rejected") {
+      if (!(automatic.reason instanceof db.InventoryShortage)) expect(automatic.reason).toMatchObject({code:"inventory_busy"});
+    }
     const issues = (await witness(id)).filter(row=>row.kind==="out");
     expect(issues).toHaveLength(1);
-    expect(issues[0].legacy_issue_allocation).toEqual({version:1,issuedOn:today,sources:[{movementId:valid,quantity:"1"}]});
+    expect(issues[0].legacy_issue_allocation).toEqual({version:1,issuedOn:today,clinicZone,requiresExpiry:true,sources:[{movementId:valid,quantity:"1"}]});
     expect((await db.getInventoryItemDetail(id))?.item).toMatchObject({balance:10, availability:{usable:0,expired:10}});
   });
 });

@@ -119,7 +119,7 @@ describe("inventory foundation: built HTTP and browser, synthetic database", () 
     const receipt = await seededInventoryPurchase(itemId,h.sessions.admin,{kind:"in",qty:10,expiryDate:"2000-01-01"});
     expect(receipt.status).toBe(201);
     const before = await counts();
-    const out = await authedMutation(`/api/inventory/${itemId}/movements`, h.sessions.admin, "POST", JSON.stringify({ kind:"out",qty:1,legacyIssueAllocation:{version:1} }));
+    const out = await authedMutation(`/api/inventory/${itemId}/movements`, h.sessions.admin, "POST", JSON.stringify({ kind:"out",qty:1,createdAt:"2000-01-01T00:00:00Z",legacyIssueAllocation:{version:1,issuedOn:"2000-01-01",clinicZone:"Asia/Aden",requiresExpiry:false,sources:[{movementId:1,quantity:"1"}]} }));
     expect(out.status).toBe(409);
     expect(await counts()).toEqual(before);
     const detail = await (await authedGet(`/api/inventory/${itemId}`,h.sessions.admin)).json();

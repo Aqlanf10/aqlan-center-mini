@@ -9,8 +9,14 @@ import { legacyInventoryGuardEnabled } from "./legacy-write-guard";
 
 type LegacyInventoryReader = Pick<DbClient, "query">;
 
+function inventoryClinicClock() {
+  const issuedAt = new Date();
+  const clinicZone = resolveClinicZone(process.env.CLINIC_TIME_ZONE);
+  return { issuedAt, clinicZone, issuedOn: clinicDateString(issuedAt, clinicZone) };
+}
+
 export function inventoryClinicDay(): string {
-  return clinicDateString(new Date(), resolveClinicZone(process.env.CLINIC_TIME_ZONE));
+  return inventoryClinicClock().issuedOn;
 }
 
 interface MovementRow {
@@ -59,6 +65,39 @@ export async function trackedInventoryItemIds(client: LegacyInventoryReader, ite
   return new Set(rows.map(row => row.item_id));
 }
 
+/** Read only existing server-owned expiry policies, never a client-supplied
+ * requiresExpiry field. Most old legacy items have no such policy by design;
+ * canonical purchase documents/amendments can explicitly require expiry even
+ * before an item has its first allocated lot. If the tables aren't installed
+ * on an older gate-off schema, no such policy exists there. */
+export async function explicitLegacyExpiryRequiredIds(client: LegacyInventoryReader, itemIds: number[]): Promise<Set<number>> {
+  if (itemIds.length === 0) return new Set();
+  const { rows } = await client.query<{ orders_ready: boolean; operations_ready: boolean }>(
+    "SELECT to_regclass('public.purchase_orders') IS NOT NULL AS orders_ready, to_regclass('public.inventory_operations') IS NOT NULL AS operations_ready",
+  );
+  if (legacyInventoryGuardEnabled() && (!rows[0]?.orders_ready || !rows[0]?.operations_ready)) throw new Error("inventory_schema_not_ready");
+  const required = new Set<number>();
+  if (rows[0]?.orders_ready) {
+    const { rows: policy } = await client.query<{ item_id: number }>(
+      `SELECT DISTINCT (line->>'itemId')::int AS item_id
+         FROM purchase_orders po CROSS JOIN LATERAL jsonb_array_elements(po.document->'lines') line
+        WHERE (line->>'itemId')::int = ANY($1::int[]) AND line->>'kind' = 'stock'
+          AND COALESCE((line->>'requiresExpiry')::boolean, TRUE)`, [itemIds],
+    );
+    for (const record of policy) required.add(record.item_id);
+  }
+  if (rows[0]?.operations_ready) {
+    const { rows: policy } = await client.query<{ item_id: number }>(
+      `SELECT DISTINCT (line->>'itemId')::int AS item_id
+         FROM inventory_operations op CROSS JOIN LATERAL jsonb_array_elements(op.result->'order'->'lines') line
+        WHERE op.scope = 'order.amend' AND (line->>'itemId')::int = ANY($1::int[])
+          AND line->>'kind' = 'stock' AND COALESCE((line->>'requiresExpiry')::boolean, TRUE)`, [itemIds],
+    );
+    for (const record of policy) required.add(record.item_id);
+  }
+  return required;
+}
+
 export interface LegacyStockProjection extends BatchResult {
   availability: LegacyInventoryAvailability;
 }
@@ -66,9 +105,9 @@ export interface LegacyStockProjection extends BatchResult {
 /** Inventory history and accounting total must come from one read snapshot. If
  * malformed witness or inconsistent balance is found, show total but no usable
  * amount. Never fall back to an optimistic accounting balance on an error. */
-export function legacyStockProjection(history: BatchLike[], total: number, today: string, tracked: boolean): LegacyStockProjection {
+export function legacyStockProjection(history: BatchLike[], total: number, today: string, tracked: boolean, requiresExpiry = false): LegacyStockProjection {
   try {
-    const projection = projectLegacyStock(history, today);
+    const projection = projectLegacyStock(history, today, requiresExpiry);
     const exactBalance = Number.isFinite(total) && projection.total === total;
     return {
       batches: projection.batches, adjustTotal: projection.adjustTotal,
@@ -84,13 +123,14 @@ export function legacyStockProjection(history: BatchLike[], total: number, today
 /** Caller must own the stock item row lock and transaction. The exact movement
  * history is read after that lock; another writer cannot reserve the same units. */
 export async function planLockedLegacyStockIssue(client: LegacyInventoryReader, itemId: number, total: number, quantity: string) {
-  const today = inventoryClinicDay();
   const tracked = await trackedInventoryItemIds(client, [itemId]);
   if (tracked.has(itemId)) return { ok: false as const, tracked: true, available: null };
   const history = (await getLegacyInventoryHistory(client, [itemId])).get(itemId) ?? [];
+  const policy = await explicitLegacyExpiryRequiredIds(client, [itemId]);
+  const { issuedAt, issuedOn, clinicZone } = inventoryClinicClock();
   try {
-    const planned = planLegacyIssue(history, today, quantity, total);
-    return planned.ok ? planned : { ...planned, tracked: false };
+    const planned = planLegacyIssue(history, issuedOn, quantity, total, clinicZone, policy.has(itemId));
+    return planned.ok ? { ...planned, issuedAt } : { ...planned, tracked: false };
   } catch {
     return { ok: false as const, tracked: false, available: null };
   }

@@ -30,7 +30,7 @@ CREATE FUNCTION public.aqlan_validate_legacy_inventory_issue_allocation() RETURN
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   witness JSONB := NEW.legacy_issue_allocation;
-  line JSONB; issued_on DATE; source_id INTEGER; source RECORD;
+  line JSONB; issued_on DATE; clinic_zone TEXT; requires_expiry BOOLEAN; source_id INTEGER; source RECORD;
   seen INTEGER[] := ARRAY[]::INTEGER[]; allocated NUMERIC := 0;
   line_qty NUMERIC; witnessed_qty NUMERIC;
 BEGIN
@@ -44,10 +44,27 @@ BEGIN
      OR witness->'version' IS DISTINCT FROM '1'::jsonb
      OR jsonb_typeof(witness->'issuedOn') IS DISTINCT FROM 'string'
      OR (witness->>'issuedOn') !~ '^\d{4}-\d{2}-\d{2}$'
+     OR jsonb_typeof(witness->'clinicZone') IS DISTINCT FROM 'string'
+     OR jsonb_typeof(witness->'requiresExpiry') IS DISTINCT FROM 'boolean'
      OR jsonb_typeof(witness->'sources') IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'legacy_inventory_issue_allocation_invalid';
   END IF;
   issued_on := (witness->>'issuedOn')::date;
+  clinic_zone := witness->>'clinicZone';
+  requires_expiry := (witness->>'requiresExpiry')::boolean;
+  IF length(clinic_zone) NOT BETWEEN 1 AND 100 OR NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name = clinic_zone
+  ) THEN RAISE EXCEPTION 'legacy_inventory_issue_allocation_invalid_zone'; END IF;
+  -- The app captures this exact server instant while holding the item lock.
+  -- Restores preserve the original timestamp and zone; arbitrary privileged
+  -- SQL that forges both is outside the application trust boundary.
+  IF (NEW.created_at AT TIME ZONE clinic_zone)::date <> issued_on THEN
+    RAISE EXCEPTION 'legacy_inventory_issue_allocation_day_mismatch';
+  END IF;
+  IF NOT requires_expiry AND EXISTS (
+    SELECT 1 FROM public.inventory_movements m
+    WHERE m.item_id = NEW.item_id AND m.id < NEW.id AND m.kind = 'in' AND m.expiry_date IS NOT NULL
+  ) THEN RAISE EXCEPTION 'legacy_inventory_issue_allocation_expiry_policy_mismatch'; END IF;
   IF jsonb_array_length(witness->'sources') = 0 THEN
     RAISE EXCEPTION 'legacy_inventory_issue_allocation_empty';
   END IF;
@@ -70,10 +87,7 @@ BEGIN
     IF NOT FOUND OR source.item_id <> NEW.item_id
        OR source.kind NOT IN ('in','adjust') OR source.qty <= 0 OR line_qty > source.qty
        OR (source.kind = 'in' AND source.expiry_date IS NOT NULL AND source.expiry_date < issued_on)
-       OR ((source.kind = 'adjust' OR source.expiry_date IS NULL) AND EXISTS (
-         SELECT 1 FROM public.inventory_movements m
-         WHERE m.item_id = NEW.item_id AND m.id < NEW.id AND m.kind = 'in' AND m.expiry_date IS NOT NULL
-       )) THEN
+       OR ((source.kind = 'adjust' OR source.expiry_date IS NULL) AND requires_expiry) THEN
       RAISE EXCEPTION 'legacy_inventory_issue_allocation_ineligible_source';
     END IF;
     SELECT COALESCE(SUM((entry->>'quantity')::numeric), 0) INTO witnessed_qty

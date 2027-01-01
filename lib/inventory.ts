@@ -169,6 +169,8 @@ export interface BatchResult {
 export interface LegacyIssueAllocation {
   version: 1;
   issuedOn: string;
+  clinicZone: string;
+  requiresExpiry: boolean;
   sources: Array<{ movementId: number; quantity: string }>;
 }
 
@@ -198,6 +200,20 @@ function isoDay(value: unknown): value is string {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+function validClinicZone(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 100 || !value) return false;
+  try { new Intl.DateTimeFormat("en-CA", { timeZone: value }).format(new Date(0)); return true; }
+  catch { return false; }
+}
+
+function dateAtZone(timestamp: string, clinicZone: string): string {
+  const instant = new Date(timestamp);
+  witnessInvariant(Number.isFinite(instant.getTime()));
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: clinicZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(instant);
+  const part = (type: "year" | "month" | "day") => parts.find(p => p.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
 function witnessInvariant(condition: unknown): asserts condition {
   if (!condition) throw new Error("legacy_inventory_allocation_invalid");
 }
@@ -207,7 +223,7 @@ function witnessInvariant(condition: unknown): asserts condition {
 export function parseLegacyIssueAllocation(value: unknown): LegacyIssueAllocation {
   witnessInvariant(value && typeof value === "object" && !Array.isArray(value));
   const doc = value as Record<string, unknown>;
-  witnessInvariant(doc.version === 1 && isoDay(doc.issuedOn) && Array.isArray(doc.sources) && doc.sources.length > 0);
+  witnessInvariant(doc.version === 1 && isoDay(doc.issuedOn) && validClinicZone(doc.clinicZone) && typeof doc.requiresExpiry === "boolean" && Array.isArray(doc.sources) && doc.sources.length > 0);
   const seen = new Set<number>();
   const sources = doc.sources.map((entry: unknown) => {
     witnessInvariant(entry && typeof entry === "object" && !Array.isArray(entry));
@@ -219,7 +235,7 @@ export function parseLegacyIssueAllocation(value: unknown): LegacyIssueAllocatio
     witnessInvariant(quantityAtoms(line.quantity) > 0n);
     return { movementId: line.movementId, quantity: line.quantity };
   });
-  return { version: 1, issuedOn: doc.issuedOn, sources };
+  return { version: 1, issuedOn: doc.issuedOn, clinicZone: doc.clinicZone, requiresExpiry: doc.requiresExpiry, sources };
 }
 
 const compareSources = (a: LegacySource, b: LegacySource): number =>
@@ -311,11 +327,12 @@ function replayLegacyInventory(movements: BatchLike[]) {
     if (movement.legacyIssueAllocation != null) {
       witnessInvariant(movement.kind === "out" && uncoveredDebt === 0n);
       const witness = parseLegacyIssueAllocation(movement.legacyIssueAllocation);
+      witnessInvariant(dateAtZone(movement.createdAt, witness.clinicZone) === witness.issuedOn && (!sawDatedInput || witness.requiresExpiry));
       let allocated = 0n;
       for (const line of witness.sources) {
         const source = byId.get(line.movementId);
         const quantity = quantityAtoms(line.quantity);
-        witnessInvariant(source && source.id < movement.id && sourceEligible(source, witness.issuedOn, sawDatedInput) && source.remaining >= quantity);
+        witnessInvariant(source && source.id < movement.id && sourceEligible(source, witness.issuedOn, witness.requiresExpiry) && source.remaining >= quantity);
         source.remaining -= quantity;
         allocated += quantity;
       }
@@ -349,7 +366,7 @@ export function unavailableLegacyInventory(today: string, state: "tracked" | "un
   return { usable: null, expired: null, undated: null, unavailableUndated: null, state, asOf: today };
 }
 
-function projectLegacyReplay(state: ReturnType<typeof replayLegacyInventory>, today: string): BatchResult & { availability: LegacyInventoryAvailability; total: number } {
+function projectLegacyReplay(state: ReturnType<typeof replayLegacyInventory>, today: string, explicitRequiresExpiry: boolean): BatchResult & { availability: LegacyInventoryAvailability; total: number } {
   witnessInvariant(isoDay(today));
   const batches = state.batchSources.map(source => ({
     id: source.id, expiryDate: source.expiryDate,
@@ -359,35 +376,38 @@ function projectLegacyReplay(state: ReturnType<typeof replayLegacyInventory>, to
   if (state.uncoveredDebt !== 0n || sources.some(source => source.remaining > 0n && source.expiryDate !== null && !isoDay(source.expiryDate))) {
     return { batches, adjustTotal: atomsNumber(state.adjustmentRemaining), total: atomsNumber(state.total), availability: unavailableLegacyInventory(today, "unverified") };
   }
-  const usable = sources.filter(source => sourceEligible(source, today, state.sawDatedInput)).reduce((sum, source) => sum + source.remaining, 0n);
+  const requiresExpiry = state.sawDatedInput || explicitRequiresExpiry;
+  const usable = sources.filter(source => sourceEligible(source, today, requiresExpiry)).reduce((sum, source) => sum + source.remaining, 0n);
   const expired = sources.filter(source => source.expiryDate !== null && source.expiryDate < today).reduce((sum, source) => sum + source.remaining, 0n);
   const undated = sources.filter(source => source.expiryDate === null).reduce((sum, source) => sum + source.remaining, 0n);
-  witnessInvariant(usable + expired + (state.sawDatedInput ? undated : 0n) === state.total);
+  witnessInvariant(usable + expired + (requiresExpiry ? undated : 0n) === state.total);
   return {
     batches, adjustTotal: atomsNumber(state.adjustmentRemaining), total: atomsNumber(state.total),
     availability: {
       usable: atomsNumber(usable), expired: atomsNumber(expired), undated: atomsNumber(undated),
-      unavailableUndated: atomsNumber(state.sawDatedInput ? undated : 0n), state: "legacy", asOf: today,
+      unavailableUndated: atomsNumber(requiresExpiry ? undated : 0n), state: "legacy", asOf: today,
     },
   };
 }
 
-export function projectLegacyStock(movements: BatchLike[], today: string): BatchResult & { availability: LegacyInventoryAvailability; total: number } {
-  return projectLegacyReplay(replayLegacyInventory(movements), today);
+export function projectLegacyStock(movements: BatchLike[], today: string, explicitRequiresExpiry = false): BatchResult & { availability: LegacyInventoryAvailability; total: number } {
+  return projectLegacyReplay(replayLegacyInventory(movements), today, explicitRequiresExpiry);
 }
 
 /** Called only after acquiring the item row lock. A refusal is a business
  * result and never emits partial movement evidence. The historical ledger
  * remains untouched. Undated-only legacy items retain their present policy but
  * are explicitly labelled; evidence records an allocation, not clinical proof. */
-export function planLegacyIssue(movements: BatchLike[], today: string, quantity: string, expectedAccountingTotal?: number):
+export function planLegacyIssue(movements: BatchLike[], today: string, quantity: string, expectedAccountingTotal?: number, clinicZone = "Asia/Aden", explicitRequiresExpiry = false):
   { ok: true; allocation: LegacyIssueAllocation } | { ok: false; available: number | null } {
   const state = replayLegacyInventory(movements);
-  const projection = projectLegacyReplay(state, today);
+  witnessInvariant(validClinicZone(clinicZone));
+  const projection = projectLegacyReplay(state, today, explicitRequiresExpiry);
   const magnitude = quantityAtoms(quantity);
   if (projection.availability.usable === null || (expectedAccountingTotal !== undefined && projection.total !== expectedAccountingTotal)) return { ok: false, available: null };
-  const eligible = [...state.batchSources.filter(source => sourceEligible(source, today, state.sawDatedInput)),
-    ...state.adjustments.filter(source => sourceEligible(source, today, state.sawDatedInput))];
+  const requiresExpiry = state.sawDatedInput || explicitRequiresExpiry;
+  const eligible = [...state.batchSources.filter(source => sourceEligible(source, today, requiresExpiry)),
+    ...state.adjustments.filter(source => sourceEligible(source, today, requiresExpiry))];
   let need = magnitude;
   const sources: LegacyIssueAllocation["sources"] = [];
   for (const source of eligible) {
@@ -397,7 +417,7 @@ export function planLegacyIssue(movements: BatchLike[], today: string, quantity:
     need -= take;
   }
   return need === 0n
-    ? { ok: true, allocation: { version: 1, issuedOn: today, sources } }
+    ? { ok: true, allocation: { version: 1, issuedOn: today, clinicZone, requiresExpiry, sources } }
     : { ok: false, available: projection.availability.usable };
 }
 
