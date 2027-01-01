@@ -10,6 +10,7 @@ import { financeLinks } from "@/components/financeLinks";
 import { canHandleMoney } from "@/lib/roles";
 import type { ShiftReadState } from "@/components/finance/FinanceKpis";
 import { ShiftCloseStatus } from "@/components/finance/ShiftCloseStatus";
+import { ShiftDailyRollforwardPanel } from "@/components/finance/ShiftDailyRollforwardPanel";
 
 interface CashierShift {
   id: number;
@@ -34,6 +35,7 @@ interface OpenShiftData {
   refunds: Record<Currency, number>;
   /** (P1-3) التحويلات — تدخل الحساب البنكي لا الدرج؛ تُعرض للعلم. */
   nonCashIn?: Record<Currency, number>;
+  nonCashRefunds?: Record<Currency, number>;
   expenses: Record<Currency, number>;
   expected: Record<Currency, number>;
 }
@@ -297,6 +299,12 @@ export default function ReconciliationPage() {
                           <span className="font-semibold">{formatMoney(openShift.nonCashIn![cur], cur)}</span>
                         </div>
                       ) : null}
+                      {(openShift.nonCashRefunds?.[cur] ?? 0) > 0 ? (
+                        <div className="flex justify-between text-slate-500">
+                          <span>رد تحويلات (خارج الدرج):</span>
+                          <span className="font-semibold">{formatMoney(openShift.nonCashRefunds![cur], cur)}</span>
+                        </div>
+                      ) : null}
                       <div className="flex justify-between border-t border-slate-200 pt-2 font-bold text-navy-900">
                         <span>الرصيد النظري (المحسوب):</span>
                         <span className="text-sm text-navy-900">{formatMoney(expc, cur)}</span>
@@ -317,6 +325,11 @@ export default function ReconciliationPage() {
           </div>
         ) : null}
       </section>
+
+      {shiftReady && openShift && !showCloseModal && session?.effectivePermissions?.canViewClinicFinance !== false ? (
+        <ShiftDailyRollforwardPanel key={`${principalKey}:${openShift.shift.id}`}
+          shiftId={openShift.shift.id} clinicTimeZone={clinicTimeZone} />
+      ) : null}
 
       {/* سجل إقفال الورديات السابقة والمطابقات */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card">

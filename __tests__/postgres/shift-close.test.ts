@@ -169,3 +169,58 @@ describe("P1-3 — الإقفال الأعمى والمتوقَّع المحفو
     expect(n).toBe(1);
   });
 });
+
+describe("read-only daily rollforward of an intentionally open shift (PG18)", () => {
+  it("uses clinic local midnight, carries inactive days, matches the drawer, and never closes the shift", async () => {
+    const { readOpenShiftDailyRollforward } = await import("../../lib/shift-daily-rollforward-db");
+    const zone = "Asia/Aden";
+    const [shift] = await q<{ id: number }>(
+      `INSERT INTO cashier_shifts (opened_by, opened_at, opening_yer, opening_sar, opening_usd)
+       VALUES ('daily-synthetic', TIMESTAMP '2024-01-15 00:00' AT TIME ZONE $1, 1000, 100, 500) RETURNING id`, [zone],
+    );
+    let serial = 0;
+    async function payment(kind: string, amount: number, currency: string, method: string, when: string, reversalOf: number | null = null) {
+      const [row] = await q<{ id: number }>(
+        `INSERT INTO payments (receipt_number, patient_id, shift_id, kind, amount_minor,
+             currency, exchange_rate, base_amount_minor, base_currency, method, created_by, created_at, reversal_of_id)
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 = 'YER' THEN 1 ELSE 100 END, $5, 'YER', $7,
+                 'daily-synthetic', $8::timestamp AT TIME ZONE $9, $10) RETURNING id`,
+        [`DAILY-${++serial}`, patientId, shift.id, kind, amount, currency, method, when, zone, reversalOf],
+      );
+      return row.id;
+    }
+    const original = await payment("payment", 1000, "YER", "cash", "2024-01-15 23:59");
+    const transfer = await payment("payment", 9000, "YER", "transfer", "2024-01-15 23:59");
+    await payment("payment", 350, "SAR", "cash", "2024-01-15 23:59");
+    await payment("payment", 100, "USD", "cash", "2024-01-15 23:59");
+    await payment("refund", 100, "YER", "cash", "2024-01-17 00:01", original);
+    await payment("refund", 300, "YER", "transfer", "2024-01-17 00:01", transfer);
+    const [expense] = await q<{ id: number }>(
+      `INSERT INTO expenses (voucher_number, category, shift_id, amount_minor, currency, base_amount_minor,
+                             created_at, created_by)
+       VALUES ('DAILY-EXP-1','other',$1,200,'YER',200,TIMESTAMP '2024-01-15 23:59' AT TIME ZONE $2,'daily-synthetic') RETURNING id`,
+      [shift.id, zone],
+    );
+    await q(
+      `INSERT INTO expenses (voucher_number, category, shift_id, amount_minor, currency, base_amount_minor,
+                             created_at, created_by, reversal_of_id)
+       VALUES ('DAILY-EXP-2','other',$1,-200,'YER',-200,TIMESTAMP '2024-01-17 00:01' AT TIME ZONE $2,'daily-synthetic',$3)`,
+      [shift.id, zone, expense.id],
+    );
+    const before = await getShift(shift.id);
+    const report = await readOpenShiftDailyRollforward(shift.id, zone, { from: "2024-01-15", to: "2024-01-17" });
+    expect(report?.rows).toHaveLength(9);
+    expect(report?.rows[0]).toMatchObject({ date: "2024-01-15", currency: "YER", expectedStart: 1000, cashIn: 1000, nonCashIn: 9000, spent: 200, expectedEnd: 1800 });
+    expect(report?.rows[3]).toMatchObject({ date: "2024-01-16", currency: "YER", expectedStart: 1800, expectedEnd: 1800 });
+    expect(report?.rows[6]).toMatchObject({ date: "2024-01-17", currency: "YER", expectedStart: 1800, cashRefunds: 100, nonCashRefunds: 300, spent: -200, expectedEnd: 1900 });
+    expect(report?.rows.slice(-3).map((row) => row.expectedEnd)).toEqual([before!.expected.YER, before!.expected.SAR, before!.expected.USD]);
+    expect(await readOpenShiftDailyRollforward(shift.id + 100, zone)).toBeNull();
+    expect(await getShift(shift.id)).toEqual(before);
+    // Only this disposable synthetic fixture is closed; the report itself did
+    // not mutate it. A stale report identity must no longer be accepted.
+    const closed = await closeShift({ id: shift.id, closedBy: "daily-synthetic", counted: before!.expected, note: null });
+    expect(closed.reason).toBeNull();
+    expect(await readOpenShiftDailyRollforward(shift.id, zone)).toBeNull();
+    expect((await closeShift({ id: shift.id, closedBy: "daily-synthetic", counted: before!.expected, note: null })).reason).toBe("not_open");
+  });
+});
