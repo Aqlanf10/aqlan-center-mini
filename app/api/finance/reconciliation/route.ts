@@ -4,8 +4,10 @@ import { requireSession } from "@/lib/session";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
 import { canViewFinancialReports } from "@/lib/roles";
 import { type Currency, CLINIC_BASE_CURRENCY } from "@/lib/money";
+import { readOpenShiftDailyRollforward } from "@/lib/shift-daily-rollforward-db";
+import { ShiftDailyRangeError } from "@/lib/shift-daily-rollforward";
 
-export async function GET(_req: NextRequest) {
+export async function GET(req: NextRequest) {
   const session = await requireSession();
   if (!session) return NextResponse.json({ message: "غير مصرح." }, { status: 401 });
   // P1: reconcile 30 historical shifts and clinic-wide cash/expense totals are administrative data.
@@ -15,6 +17,32 @@ export async function GET(_req: NextRequest) {
   }
   if ((session.role === "admin" || session.role === "accountant") && !(await hasLiveStaffRolePermission(session, "canViewClinicFinance"))) {
     return staffRolePermissionDenied(session.role, "canViewClinicFinance");
+  }
+
+  // This opt-in read uses the same live administrative boundary as the
+  // existing reconciliation report. It never opens or closes a shift.
+  if (req.nextUrl.searchParams.get("view") === "daily-shift") {
+    const headers = { "Cache-Control": "private, no-store" };
+    const params = req.nextUrl.searchParams;
+    const id = params.get("shiftId") ?? "";
+    if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0 || Number(id) > 2_147_483_647) {
+      return NextResponse.json({ message: "رقم الوردية غير صالح." }, { status: 400, headers });
+    }
+    try {
+      const report = await readOpenShiftDailyRollforward(Number(id), CLINIC_TIME_ZONE, {
+        from: params.get("from") ?? undefined,
+        to: params.get("to") ?? undefined,
+      });
+      if (!report) return NextResponse.json({ message: "تغيّرت الوردية المفتوحة. حدّث بيانات الصندوق." }, { status: 409, headers });
+      return NextResponse.json(report, { headers });
+    } catch (error) {
+      if (error instanceof ShiftDailyRangeError) {
+        return NextResponse.json({ message: error.message }, { status: 400, headers });
+      }
+      // Report integrity failure does not imply a zero balance; do not expose
+      // database exception details or stale totals to the caller.
+      return NextResponse.json({ message: "تعذّر إعداد مطابقة الوردية اليومية." }, { status: 500, headers });
+    }
   }
 
   try {
