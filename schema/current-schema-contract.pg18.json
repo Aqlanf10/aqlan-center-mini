@@ -5,10 +5,10 @@
   "generatedOnServerVersion": "18.6",
   "counts": {
     "tables": 218,
-    "columns": 2615,
-    "constraints": 3354,
+    "columns": 2616,
+    "constraints": 3355,
     "indexes": 611,
-    "triggers": 202
+    "triggers": 204
   },
   "tables": {
     "agreement_delta_amendments": {
@@ -9068,6 +9068,10 @@
           "type": "text",
           "nullable": false
         },
+        "legacy_issue_allocation": {
+          "type": "jsonb",
+          "nullable": true
+        },
         "party_id": {
           "type": "int4",
           "nullable": true
@@ -9202,6 +9206,18 @@
           "timing": "BEFORE",
           "events": [
             "DELETE"
+          ]
+        },
+        "legacy_inventory_issue_allocation_immutable": {
+          "timing": "BEFORE",
+          "events": [
+            "UPDATE"
+          ]
+        },
+        "legacy_inventory_issue_allocation_valid": {
+          "timing": "AFTER",
+          "events": [
+            "INSERT"
           ]
         }
       }

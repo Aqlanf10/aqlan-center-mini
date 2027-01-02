@@ -156,7 +156,7 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
     const freshPool = new Pool({ connectionString: createdFreshUrl, ssl: false, max: 2 });
     try {
       const files = await loadMigrationFiles();
-      expect(files.at(-1)?.version).toBe("0177");
+      expect(files.at(-1)?.version).toBe("0178");
       const firstRun = await migrate(freshPool, { apply: true, files });
       expect(firstRun.appliedVersions).toEqual(expect.arrayContaining(["0162", "0163", "0164", "0165", "0166"]));
       const rerun = await migrate(freshPool, { apply: true, files });
@@ -219,11 +219,11 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
       expect(before.stockBalance).toBe("20.000");
 
       const upgraded = await migrate(stagingPool, { apply: true, files: allFiles });
-      expect(upgraded.appliedVersions).toEqual(["0162", "0163", "0164", "0165", "0166", "0167", "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177"]);
+      expect(upgraded.appliedVersions).toEqual(["0162", "0163", "0164", "0165", "0166", "0167", "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178"]);
       const rerun = await migrate(stagingPool, { apply: true, files: allFiles });
       expect(rerun.appliedVersions).toEqual([]);
 
-      expect(await snapshot()).toEqual(before);
+      expect(await snapshot()).toEqual({ ...before, movements: before.movements.map(row => ({ ...row, legacy_issue_allocation: null })) });
       const upgradedTables = await existingPublicTables(stagingPool);
       for (const table of REGISTERED_TABLES) expect(upgradedTables).toContain(table);
     } finally {

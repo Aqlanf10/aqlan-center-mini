@@ -43,6 +43,14 @@ try {
   await admin.query(`CREATE DATABASE ${temporary}`);
   const db = await import("../lib/db.ts");
   await db.ensureSchema();
+  const { inventoryClinicDay } = await import("../lib/inventory-domain/legacy-expiry-store.ts");
+  const today = inventoryClinicDay();
+  const day = offset => new Date(Date.parse(`${today}T00:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
+  const near = day(30), later = day(365);
+  const effects = async () => (await db.getPool().query(`SELECT
+    (SELECT COUNT(*)::int FROM inventory_movements) AS movements,
+    (SELECT COUNT(*)::int FROM audit_log WHERE entity = 'inventory_movement') AS audits`)).rows[0];
+  const sameEffects = (a,b) => a.movements===b.movements && a.audits===b.audits;
 
   // ١) بند بلا رصيد ابتدائي — البداية بحركة إدخال موثقة لا برقم مفتعل.
   const item = await db.createInventoryItem({
@@ -52,52 +60,71 @@ try {
   check("بند جديد يبدأ برصيد صفر", item.balance === 0 && item.status === "out");
 
   // ٢) الصرف على رصيد صفر يُرفض — لا رصيد سالب بلا حركة.
+  const baseline = await effects();
   const earlyOut = await db.createInventoryMovement({
     itemId: item.id, kind: "out", qty: 2, createdBy: "فاحص",
   });
-  check("الصرف قبل أي إدخال يُرفض", earlyOut.ok === false && /لا يكفي/.test(earlyOut.message));
+  check("الصرف قبل أي إدخال يُرفض", earlyOut.ok === false && /لا يكفي/.test(earlyOut.message) && sameEffects(baseline,await effects()));
 
   // ٣) التسوية بلا سبب تُرفض، وبسببها تُكتب وتُدقَّق.
   const noReason = await db.createInventoryMovement({
     itemId: item.id, kind: "adjust", qty: -3, reason: null, createdBy: "فاحص",
   });
-  check("تسوية بلا سبب مرفوضة (الدستور)", noReason.ok === false);
+  check("تسوية بلا سبب مرفوضة (الدستور)", noReason.ok === false && sameEffects(baseline,await effects()));
   const adj = await db.createInventoryMovement({
     itemId: item.id, kind: "adjust", qty: 10, reason: "رصيد افتتاحي بجرد التشغيل", createdBy: "فاحص",
   });
-  check("تسوية موثَّقة السبب تمر", adj.ok === true && adj.balance === 10);
+  const afterAdjustment=await effects();
+  check("تسوية موثَّقة السبب تمر", adj.ok === true && adj.balance === 10 && afterAdjustment.movements===baseline.movements+1 && afterAdjustment.audits===baseline.audits+1);
 
   // ٤) الاشتقاق الرياضي: إدخالان وصرفان — الرصيد مجموع الحركات بالضبط.
-  await db.createInventoryMovement({
-    itemId: item.id, kind: "in", qty: 30, expiryDate: "2027-01-01", createdBy: "فاحص",
+  const inboundLater = await db.createInventoryMovement({
+    itemId: item.id, kind: "in", qty: 30, expiryDate: later, createdBy: "فاحص",
   });
-  await db.createInventoryMovement({
-    itemId: item.id, kind: "in", qty: 20, expiryDate: "2026-02-01", createdBy: "فاحص",
+  const inboundNear = await db.createInventoryMovement({
+    itemId: item.id, kind: "in", qty: 20, expiryDate: near, createdBy: "فاحص",
   });
-  await db.createInventoryMovement({
+  const firstIssue = await db.createInventoryMovement({
     itemId: item.id, kind: "out", qty: 25, createdBy: "فاحص",
   });
+  check("دفعتان صالحتان وصرف موثق نجحت", inboundLater.ok && inboundNear.ok && firstIssue.ok);
   const detail = await db.getInventoryItemDetail(item.id);
   const expected = 10 + 30 + 20 - 25;
   check("الرصيد المشتق = مجموع الحركات", detail?.item.balance === expected,
     `الرصيد ${detail?.item.balance} والمتوقع ${expected}`);
+  const beforeRefusals=await effects();
   check("لا صرف يتجاوز الرصيد", (await db.createInventoryMovement({
     itemId: item.id, kind: "out", qty: expected + 1, createdBy: "فاحص",
-  })).ok === false);
+  })).ok === false && sameEffects(beforeRefusals,await effects()));
 
-  // ٥) FEFO: صرف ٢٥ استهلك دفعة فبراير (الأقرب انتهاءً) كاملة و٥ من يناير.
+  // ٥) FEFO على دفعات صالحة: صرف ٢٥ استهلك الدفعة الأقرب كاملة و٥ من الأبعد.
   const batches = detail?.batches.batches ?? [];
-  const feb = batches.find((b) => b.expiryDate === "2026-02-01");
-  const jan = batches.find((b) => b.expiryDate === "2027-01-01");
-  check("الصرف يستهلك الأقرب انتهاءً أولًا", feb?.remaining === 0 && jan?.remaining === 25);
+  const nearBatch = batches.find((b) => b.expiryDate === near);
+  const laterBatch = batches.find((b) => b.expiryDate === later);
+  check("الصرف يستهلك الأقرب انتهاءً أولًا", nearBatch?.remaining === 0 && laterBatch?.remaining === 25);
+  check("الإجمالي ٣٥ والصالح ٢٥ والتسوية بلا صلاحية ١٠", detail?.item.availability?.usable === 25 && detail?.item.availability?.unavailableUndated === 10);
+  const refused = await db.createInventoryMovement({itemId:item.id,kind:"out",qty:26,createdBy:"فاحص"});
+  check("صرف يتجاوز الصالح مع أن الإجمالي يكفي يُرفض دون تغيير", refused.ok === false && (await db.getInventoryItemDetail(item.id))?.item.balance === expected && sameEffects(beforeRefusals,await effects()));
 
-  // ٦) التنبيهات: بند فوق الحد لا يُنذر — وبنقص الحد يُنذر.
-  await db.createInventoryMovement({
-    itemId: item.id, kind: "out", qty: 31, createdBy: "فاحص",
+  // ٦) التنبيهات: الصالح فوق الحد لا يُنذر — وبنقصه يُنذر ولو ظل الإجمالي أكبر.
+  check("قبل النقص لا تنبيه", !(await db.inventoryAlerts(today)).lowItems.some(i => i.id === item.id));
+  const secondIssue = await db.createInventoryMovement({
+    itemId: item.id, kind: "out", qty: 21, createdBy: "فاحص",
   });
-  const alerts = await db.inventoryAlerts("2026-08-20");
+  check("صرف ثانٍ من الصالح يحفظ الإجمالي", secondIssue.ok === true && secondIssue.balance === expected - 21);
+  const afterIssue=await effects();
+  check("الصرف المقبول يضيف حركة وتدقيقًا واحدًا", afterIssue.movements===beforeRefusals.movements+1 && afterIssue.audits===beforeRefusals.audits+1);
+  const alerts = await db.inventoryAlerts(today);
   check("بند تحت حد الطلب يظهر في التنبيهات",
-    alerts.lowItems.some((i) => i.id === item.id && i.balance === expected - 31));
+    alerts.lowItems.some((i) => i.id === item.id && i.balance === 4));
+
+  // ٦-ب) مخزون منتهي فقط: لا صرف عادي ولا تعديل خفي لسجلّه.
+  const expiredItem=await db.createInventoryItem({name:"مادة اختبار انتهاء الصلاحية",category:"filling",unit:"قطعة",minLevel:2,note:null,createdBy:"فاحص"});
+  const expiredReceipt=await db.createInventoryMovement({itemId:expiredItem.id,kind:"in",qty:10,expiryDate:day(-1),createdBy:"فاحص"});
+  const beforeExpiredRefusal=await effects();
+  const expiredRefusal=await db.createInventoryMovement({itemId:expiredItem.id,kind:"out",qty:1,createdBy:"فاحص"});
+  const expiredDetail=await db.getInventoryItemDetail(expiredItem.id);
+  check("الصرف من المنتهي فقط مرفوض والإجمالي محفوظ", expiredReceipt.ok && !expiredRefusal.ok && expiredDetail?.item.balance===10 && expiredDetail.item.availability?.usable===0 && expiredDetail.item.availability?.expired===10 && sameEffects(beforeExpiredRefusal,await effects()));
 
   // ٧) التدقيق يشهد: إدارة بند وحركة — والمرفوض لا يترك سطرًا.
   // ملاحظة: `admin` متصل بقاعدة `source` الأصلية، لا بالقاعدة المؤقتة التي فيها
@@ -115,7 +142,7 @@ try {
   const renamed = await db.updateInventoryItem(item.id, { minLevel: 3, isActive: false }, "فاحص");
   const after = await db.getInventoryItemDetail(item.id);
   check("تعديل البند لا يمسّ الرصيد المشتق",
-    renamed != null && renamed.minLevel === 3 && after?.item.balance === expected - 31);
+    renamed != null && renamed.minLevel === 3 && after?.item.balance === expected - 21);
 } catch (error) {
   console.error("فشل الفحص بخطأ غير متوقع:", error.message);
   failed = true;

@@ -219,9 +219,15 @@ export async function reconcileHistoricalMovements(actor:InventoryActor,key:stri
    TRUE
   ) AS requires_expiry`,[item.id]);
   const serverRequiresExpiry=expiryPolicyRows.rows[0]?.requires_expiry!==false;
-  const movementRows=await client.query<{id:number;kind:"in"|"out"|"adjust";qty:string;expiry_date:string|null;unit_cost_minor:string|null;payable_id:number|null;allocated_qty:string}>(`SELECT m.id,m.kind,m.qty::text,m.expiry_date::text,m.unit_cost_minor::text,m.payable_id,
+  const movementRows=await client.query<{id:number;kind:"in"|"out"|"adjust";qty:string;expiry_date:string|null;unit_cost_minor:string|null;payable_id:number|null;allocated_qty:string;legacy_issue_allocation:unknown}>(`SELECT m.id,m.kind,m.qty::text,m.expiry_date::text,m.unit_cost_minor::text,m.payable_id,m.legacy_issue_allocation,
    COALESCE((SELECT SUM(a.qty) FROM inventory_movement_allocations a WHERE a.movement_id=m.id),0)::text AS allocated_qty
    FROM inventory_movements m WHERE m.item_id=$1 ORDER BY m.id ASC FOR UPDATE`,[item.id]);
+  // Existing historical reconciliation infers source lineage. It must not
+  // reassign the explicit forward issue witness to a guessed FIFO lot. Until
+  // a mapping to verified canonical locations is implemented, fail closed
+  // (the item remains available in its legacy path, no new lot/financial rows).
+  invariant(!movementRows.rows.some(row => row.legacy_issue_allocation != null),
+    "legacy_forward_allocation_reconciliation_required", "Forward expiry allocations require explicit canonical lot reconciliation; no allocations were written");
   const existingLots=await client.query<{id:string;movement_id:number}>("SELECT id::text,movement_id FROM stock_lots WHERE item_id=$1",[item.id]);
   const currentBalances=await balances(client);
   const lotIdByMovement=new Map<number,string>();

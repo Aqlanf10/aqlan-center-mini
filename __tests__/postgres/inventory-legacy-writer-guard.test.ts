@@ -85,6 +85,25 @@ const movementRequest = (itemId: number, body: unknown, headers: Record<string, 
 const clinicalRequest = (visitId: number) => clinicalPost(new Request(`http://test.invalid/api/visits/${visitId}/clinical`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "sign" }) }), { params: Promise.resolve({ id: String(visitId) }) });
 
 describe("legacy writers cannot bypass tracked inventory when integration is enabled", () => {
+  it("blocks undated legacy material when a canonical order explicitly needs expiry before the first lot", async () => {
+    const item = await db.createInventoryItem({ name: `SYN-EXPIRY-POLICY-${key()}`, unit: "unit", category: "other", minLevel: 0, note: null, createdBy: admin.username });
+    const conversion = { itemId: item.id, version: 1, enteredUnit: "unit", baseUnit: "unit", baseUnitsPerEnteredUnit: "1", enteredPrecision: 3, basePrecision: 3 };
+    await db.getPool().query("INSERT INTO inventory_item_unit_versions(item_id,version,entered_unit,base_unit,factor,entered_precision,base_precision) VALUES($1,1,'unit','unit',1,3,3)", [item.id]);
+    expect(await db.createInventoryMovement({itemId:item.id,kind:"in",qty:10,createdBy:admin.username})).toMatchObject({ok:true});
+    expect((await db.getInventoryItemDetail(item.id))?.item.availability).toMatchObject({usable:10});
+    const request = { id: key(), version: 1, branchId: "clinic", requestedBy: doctor.userId, reason: "Synthetic activation boundary", proposedSupplierPartyId: supplier, value: { currency: "YER" as const, amountMinor: 10000 }, lines: [{ id: key(), itemId: item.id, quantity: "100", conversion }] };
+    await procurement.submitPurchaseRequest(doctor, key(), request);
+    await procurement.approvePurchaseRequest(admin, key(), { requestId: request.id, version: 1, decisions: [{ lineId: request.lines[0].id, quantity: "100", reason: "Synthetic approval" }], valuation: valuationSnapshot({ purpose: "approval_estimate", currency: "YER", amountMinor: 10000, rateToBase: "1", capturedAt: "2026-10-14T00:00:00Z", sourceRef: "synthetic" }) });
+    const order = { id: key(), version: 1, branchId: "clinic", supplierPartyId: supplier, currency: "YER" as const, shippingMinor: 0, discountMinor: 0, lines: [{ id: key(), itemId: item.id, kind: "stock" as const, quantity: "100", conversion, price: { state: "known" as const, currency: "YER" as const, unitPriceMinor: 100, reason: "Synthetic quote" }, trackLot: true, requiresExpiry: true, minimumShelfLifeDays: 30, sources: [{ id: key(), requestId: request.id, requestLineId: request.lines[0].id, baseQuantity: "100" }] }] };
+    await procurement.issuePurchaseOrder(admin, key(), order);
+  
+    expect((await db.getInventoryItemDetail(item.id))?.item).toMatchObject({balance:10,availability:{usable:0,unavailableUndated:10}});
+    const visitId = await clinicalFixture([item.id]);
+    const before = await effects();
+    expect(await db.createInventoryMovement({itemId:item.id,kind:"out",qty:1,createdBy:admin.username})).toMatchObject({ok:false});
+    await expect(sign(visitId)).rejects.toBeInstanceOf(db.InventoryShortage);
+    expect(await effects()).toEqual(before);
+  });
   it.each([
     { kind: "out" as const, qty: 1 },
     { kind: "in" as const, qty: 1, unitCostMinor: 100 },
@@ -116,13 +135,27 @@ describe("legacy writers cannot bypass tracked inventory when integration is ena
     expect(await clinicalState(visitId)).toEqual(clinicalBefore);
     expect((await db.getClinicalVisit(visitId))?.status).not.toBe("signed");
   });
-  it("retains legacy issue and signing while the private gate is off", async () => {
-    const f = await fixture();
+  it("does not let gate-off fallback issue held or expired tracked stock, but preserves untracked legacy issue/signing", async () => {
+    const f = await fixture(); // quarantined 100-unit lot, not legacy availability
     const visitId = await clinicalFixture([f.itemId]);
+    const expired = await fixture("accepted", "2027-12-31");
     vi.stubEnv("INVENTORY_INTEGRATION_ENABLED", "false");
     try {
-      expect(await db.createInventoryMovement({ itemId: f.itemId, kind: "out", qty: 1, createdBy: admin.username })).toMatchObject({ ok: true });
-      expect(await sign(visitId)).toMatchObject({ reason: null, materialsDeducted: 1 });
+      const before = await effects();
+      expect(await db.createInventoryMovement({ itemId: f.itemId, kind: "out", qty: 1, createdBy: admin.username })).toMatchObject({ ok: false });
+      await expect(sign(visitId)).rejects.toMatchObject({ code: "inventory_tracking_required" });
+      expect((await db.getInventoryItemDetail(f.itemId))?.item).toMatchObject({ balance: 100, availability: { usable: null, state: "tracked" } });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2028-01-02T12:00:00Z"));
+        expect(await db.createInventoryMovement({ itemId: expired.itemId, kind: "out", qty: 1, createdBy: admin.username })).toMatchObject({ ok: false });
+      } finally { vi.useRealTimers(); }
+      expect(await effects()).toEqual(before);
+      const item = await db.createInventoryItem({ name: `SYN-LEGACY-OFF-${key()}`, unit: "unit", category: "other", minLevel: 0, note: null, createdBy: admin.username });
+      expect(await db.createInventoryMovement({itemId:item.id,kind:"in",qty:10,createdBy:admin.username})).toMatchObject({ok:true});
+      const untrackedVisit = await clinicalFixture([item.id]);
+      expect(await db.createInventoryMovement({itemId:item.id,kind:"out",qty:1,createdBy:admin.username})).toMatchObject({ok:true});
+      expect(await sign(untrackedVisit)).toMatchObject({reason:null,materialsDeducted:1});
     } finally { vi.stubEnv("INVENTORY_INTEGRATION_ENABLED", "true"); }
   });
   it("does not block untracked legacy items when the private gate is on", async () => {

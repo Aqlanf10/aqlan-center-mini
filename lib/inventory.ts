@@ -17,7 +17,8 @@
  * مادة على الرف ويُكتشف ذلك يوم الحاجة إليها.
  */
 
-import { quantityAtoms } from "./inventory-domain/quantities";
+import { CLINIC_ZONE_FALLBACK } from "./clinicZone";
+import { quantityAtoms, quantityText } from "./inventory-domain/quantities";
 
 export type MovementKind = "in" | "out" | "adjust";
 
@@ -149,6 +150,8 @@ export interface BatchLike extends MovementLike {
   id: number;
   createdAt: string;
   expiryDate: string | null;
+  /** Server-authored, immutable forward issue witness; old rows have null/no field. */
+  legacyIssueAllocation?: unknown;
 }
 
 export interface BatchRemaining {
@@ -164,47 +167,259 @@ export interface BatchResult {
   adjustTotal: number;
 }
 
+export interface LegacyIssueAllocation {
+  version: 1;
+  issuedOn: string;
+  clinicZone: string;
+  requiresExpiry: boolean;
+  sources: Array<{ movementId: number; quantity: string }>;
+}
+
+export interface LegacyInventoryAvailability {
+  /** The signed accounting balance is still returned independently as item.balance. */
+  usable: number | null;
+  expired: number | null;
+  undated: number | null;
+  /** Items that have dated inputs cannot silently issue an unverified, undated portion. */
+  unavailableUndated: number | null;
+  state: "legacy" | "tracked" | "unverified";
+  asOf: string;
+}
+
+type LegacySource = {
+  id: number;
+  expiryDate: string | null;
+  createdAt: string;
+  original: bigint;
+  remaining: bigint;
+  isBatch: boolean;
+};
+
+function isoDay(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function validClinicZone(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 100 || !value) return false;
+  try { new Intl.DateTimeFormat("en-CA", { timeZone: value }).format(new Date(0)); return true; }
+  catch { return false; }
+}
+
+function dateAtZone(timestamp: string, clinicZone: string): string {
+  const instant = new Date(timestamp);
+  witnessInvariant(Number.isFinite(instant.getTime()));
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: clinicZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(instant);
+  const part = (type: "year" | "month" | "day") => parts.find(p => p.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+function witnessInvariant(condition: unknown): asserts condition {
+  if (!condition) throw new Error("legacy_inventory_allocation_invalid");
+}
+
+/** Strict parsing of newly written server evidence. Refuse missing/malformed evidence
+ * rather than falling back to the old aggregate consumption algorithm. */
+export function parseLegacyIssueAllocation(value: unknown): LegacyIssueAllocation {
+  witnessInvariant(value && typeof value === "object" && !Array.isArray(value));
+  const doc = value as Record<string, unknown>;
+  witnessInvariant(doc.version === 1 && isoDay(doc.issuedOn) && validClinicZone(doc.clinicZone) && typeof doc.requiresExpiry === "boolean" && Array.isArray(doc.sources) && doc.sources.length > 0);
+  const seen = new Set<number>();
+  const sources = doc.sources.map((entry: unknown) => {
+    witnessInvariant(entry && typeof entry === "object" && !Array.isArray(entry));
+    const line = entry as Record<string, unknown>;
+    witnessInvariant(typeof line.movementId === "number" && Number.isSafeInteger(line.movementId) && line.movementId > 0 && !seen.has(line.movementId));
+    seen.add(line.movementId);
+    witnessInvariant(typeof line.quantity === "string");
+    // Ensure quantity is a positive exact NUMERIC(12,3) amount.
+    witnessInvariant(quantityAtoms(line.quantity) > 0n);
+    return { movementId: line.movementId, quantity: line.quantity };
+  });
+  return { version: 1, issuedOn: doc.issuedOn, clinicZone: doc.clinicZone, requiresExpiry: doc.requiresExpiry, sources };
+}
+
+const compareSources = (a: LegacySource, b: LegacySource): number =>
+  (a.expiryDate ?? "9999-12-31").localeCompare(b.expiryDate ?? "9999-12-31")
+  || a.createdAt.localeCompare(b.createdAt) || a.id - b.id;
+
+function atomsNumber(atoms: bigint): number {
+  witnessInvariant(atoms >= -BigInt(Number.MAX_SAFE_INTEGER) && atoms <= BigInt(Number.MAX_SAFE_INTEGER));
+  return Number(atoms) / 1000;
+}
+
+function takeFrom(sources: LegacySource[], wanted: bigint): bigint {
+  let need = wanted;
+  for (const source of sources) {
+    if (need === 0n) break;
+    const take = source.remaining < need ? source.remaining : need;
+    source.remaining -= take;
+    need -= take;
+  }
+  return need;
+}
+
+function sourceEligible(source: LegacySource, today: string, sawDatedInput: boolean) {
+  return source.expiryDate === null
+    ? !sawDatedInput
+    : isoDay(source.expiryDate) && source.expiryDate >= today;
+}
+
 /**
- * ما بقي من كل دفعة: الإدخالات بترتيب الأقرب صلاحيةً ثم الأقدم زمنًا، والصرف وتسوية
- * النقص يستهلكانها بهذا الترتيب (FEFO). والتسوية الموجبة (بضاعة وُجدت بالجرد دون
- * دفعة) رصيدٌ بلا دفعة؛ وما خرج زائدًا على الدفعات يُغطّى منه — فيكون `adjustTotal`
- * = التسويات الموجبة − الزائد، ومجموع بقايا الدفعات زائده يساوي الرصيد المشتق بالضبط.
+ * Replay NULL historical rows using the old FEFO semantics, including negative
+ * adjustments and any residual quantity reported through positive stocktake
+ * adjustments. Never reinterpret an old issue as a verified lot consumption.
+ *
+ * Once a forward issue marker exists on an item, serialize subsequent rows by
+ * movement ID (the item lock makes the inserted ID the causal order). The old
+ * history before that first marker retains its prior createdAt/ID order: a
+ * transaction that waited for the item lock may have an earlier NOW() timestamp
+ * than the inlet it consumed. Its explicit source IDs, not today's date, decide
+ * the subsequent remainder. Marked rows can only consume their recorded sources.
  */
-export function batchRemaining(movements: BatchLike[]): BatchResult {
-  const byBatch = (a: BatchLike, b: BatchLike): number =>
-    (a.expiryDate ?? "9999-12-31").localeCompare(b.expiryDate ?? "9999-12-31")
-    || a.createdAt.localeCompare(b.createdAt)
-    || a.id - b.id;
+function replayLegacyInventory(movements: BatchLike[]) {
+  let firstWitnessId = Infinity;
+  for (const movement of movements) {
+    if (movement.legacyIssueAllocation != null) firstWitnessId = Math.min(firstWitnessId, movement.id);
+  }
+  const ordered = [...movements].sort((a, b) => {
+    if (a.id >= firstWitnessId || b.id >= firstWitnessId) return a.id - b.id;
+    return a.createdAt.localeCompare(b.createdAt) || a.id - b.id;
+  });
+  const batchSources: LegacySource[] = [];
+  const adjustments: LegacySource[] = [];
+  const byId = new Map<number, LegacySource>();
+  const seen = new Set<number>();
+  let uncoveredDebt = 0n;
+  let total = 0n;
+  let sawDatedInput = false;
 
-  const pool: BatchRemaining[] = [];
-  const inputs = new Map(movements.map((movement) => [movement.id, movement]));
-  const chronological = [...movements]
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
+  for (const movement of ordered) {
+    witnessInvariant(Number.isSafeInteger(movement.id) && movement.id > 0 && !seen.has(movement.id));
+    seen.add(movement.id);
+    const magnitude = quantityAtoms(String(Math.abs(movement.qty)));
+    const incoming = movement.kind === "in" || (movement.kind === "adjust" && movement.qty > 0);
 
-  let uncovered = 0;
-  let positiveAdjust = 0;
-  for (const movement of chronological) {
-    if (movement.kind === "in") {
-      pool.push({ id: movement.id, expiryDate: movement.expiryDate, inQty: Math.abs(movement.qty), remaining: Math.abs(movement.qty) });
-      pool.sort((a, b) => byBatch(inputs.get(a.id)!, inputs.get(b.id)!));
+    if (incoming) {
+      witnessInvariant(movement.legacyIssueAllocation == null);
+      const isBatch = movement.kind === "in";
+      // Positive stocktake adjustments have no verified expiry or inbound lot.
+      const expiryDate = isBatch ? movement.expiryDate : null;
+      if (expiryDate !== null) sawDatedInput = true;
+      const source: LegacySource = { id: movement.id, expiryDate, createdAt: movement.createdAt, original: magnitude, remaining: magnitude, isBatch };
+      byId.set(movement.id, source);
+      total += magnitude;
+      if (isBatch) {
+        batchSources.push(source);
+        batchSources.sort(compareSources);
+      } else {
+        // Old aggregate semantics: otherwise-uncovered historical outflows may
+        // offset a later positive adjustment, not a later inbound batch.
+        const cover = uncoveredDebt < magnitude ? uncoveredDebt : magnitude;
+        uncoveredDebt -= cover;
+        source.remaining -= cover;
+        adjustments.push(source);
+      }
       continue;
     }
-    if (movement.kind === "adjust" && movement.qty > 0) { positiveAdjust += movement.qty; continue; }
-    /* الصرف و(INV-AUDIT) تسوية النقص كلاهما يُخرج من الرف بالأقرب انتهاءً: إتلاف دفعةٍ
-       منتهية بتسوية نقصٍ يُسقطها من تنبيه «منتهية» — لا يبقى إنذارٌ عن بضاعةٍ أُتلفت. */
-    let need = Math.abs(movement.qty);
-    for (const batch of pool) {
-      if (need <= 0) break;
-      const take = Math.min(batch.remaining, need);
-      batch.remaining -= take;
-      need -= take;
+
+    witnessInvariant(movement.kind === "out" || (movement.kind === "adjust" && movement.qty < 0));
+    total -= magnitude;
+    if (movement.legacyIssueAllocation != null) {
+      witnessInvariant(movement.kind === "out" && uncoveredDebt === 0n);
+      const witness = parseLegacyIssueAllocation(movement.legacyIssueAllocation);
+      witnessInvariant(dateAtZone(movement.createdAt, witness.clinicZone) === witness.issuedOn && (!sawDatedInput || witness.requiresExpiry));
+      let allocated = 0n;
+      for (const line of witness.sources) {
+        const source = byId.get(line.movementId);
+        const quantity = quantityAtoms(line.quantity);
+        witnessInvariant(source && source.id < movement.id && sourceEligible(source, witness.issuedOn, witness.requiresExpiry) && source.remaining >= quantity);
+        source.remaining -= quantity;
+        allocated += quantity;
+      }
+      witnessInvariant(allocated === magnitude);
+      continue;
     }
-    uncovered += need;
+
+    // Historical unmarked source and reason are NOT retroactive proof of use.
+    const residual = takeFrom(batchSources, magnitude);
+    uncoveredDebt += takeFrom(adjustments, residual);
   }
 
-  const adjustTotal = positiveAdjust - uncovered;
+  const adjustmentRemaining = adjustments.reduce((sum, source) => sum + source.remaining, 0n) - uncoveredDebt;
+  const batchRemainingAtoms = batchSources.reduce((sum, source) => sum + source.remaining, 0n);
+  witnessInvariant(batchRemainingAtoms + adjustmentRemaining === total);
+  return { batchSources, adjustments, uncoveredDebt, total, adjustmentRemaining, sawDatedInput };
+}
 
-  return { batches: pool, adjustTotal };
+export function batchRemaining(movements: BatchLike[]): BatchResult {
+  const state = replayLegacyInventory(movements);
+  return {
+    batches: state.batchSources.map(source => ({
+      id: source.id, expiryDate: source.expiryDate,
+      inQty: atomsNumber(source.original), remaining: atomsNumber(source.remaining),
+    })),
+    adjustTotal: atomsNumber(state.adjustmentRemaining),
+  };
+}
+
+export function unavailableLegacyInventory(today: string, state: "tracked" | "unverified"): LegacyInventoryAvailability {
+  return { usable: null, expired: null, undated: null, unavailableUndated: null, state, asOf: today };
+}
+
+function projectLegacyReplay(state: ReturnType<typeof replayLegacyInventory>, today: string, explicitRequiresExpiry: boolean): BatchResult & { availability: LegacyInventoryAvailability; total: number } {
+  witnessInvariant(isoDay(today));
+  const batches = state.batchSources.map(source => ({
+    id: source.id, expiryDate: source.expiryDate,
+    inQty: atomsNumber(source.original), remaining: atomsNumber(source.remaining),
+  }));
+  const sources = [...state.batchSources, ...state.adjustments];
+  if (state.uncoveredDebt !== 0n || sources.some(source => source.remaining > 0n && source.expiryDate !== null && !isoDay(source.expiryDate))) {
+    return { batches, adjustTotal: atomsNumber(state.adjustmentRemaining), total: atomsNumber(state.total), availability: unavailableLegacyInventory(today, "unverified") };
+  }
+  const requiresExpiry = state.sawDatedInput || explicitRequiresExpiry;
+  const usable = sources.filter(source => sourceEligible(source, today, requiresExpiry)).reduce((sum, source) => sum + source.remaining, 0n);
+  const expired = sources.filter(source => source.expiryDate !== null && source.expiryDate < today).reduce((sum, source) => sum + source.remaining, 0n);
+  const undated = sources.filter(source => source.expiryDate === null).reduce((sum, source) => sum + source.remaining, 0n);
+  witnessInvariant(usable + expired + (requiresExpiry ? undated : 0n) === state.total);
+  return {
+    batches, adjustTotal: atomsNumber(state.adjustmentRemaining), total: atomsNumber(state.total),
+    availability: {
+      usable: atomsNumber(usable), expired: atomsNumber(expired), undated: atomsNumber(undated),
+      unavailableUndated: atomsNumber(requiresExpiry ? undated : 0n), state: "legacy", asOf: today,
+    },
+  };
+}
+
+export function projectLegacyStock(movements: BatchLike[], today: string, explicitRequiresExpiry = false): BatchResult & { availability: LegacyInventoryAvailability; total: number } {
+  return projectLegacyReplay(replayLegacyInventory(movements), today, explicitRequiresExpiry);
+}
+
+/** Called only after acquiring the item row lock. A refusal is a business
+ * result and never emits partial movement evidence. The historical ledger
+ * remains untouched. Undated-only legacy items retain their present policy but
+ * are explicitly labelled; evidence records an allocation, not clinical proof. */
+export function planLegacyIssue(movements: BatchLike[], today: string, quantity: string, expectedAccountingTotal?: number, clinicZone = CLINIC_ZONE_FALLBACK, explicitRequiresExpiry = false):
+  { ok: true; allocation: LegacyIssueAllocation } | { ok: false; available: number | null } {
+  const state = replayLegacyInventory(movements);
+  witnessInvariant(validClinicZone(clinicZone));
+  const projection = projectLegacyReplay(state, today, explicitRequiresExpiry);
+  const magnitude = quantityAtoms(quantity);
+  if (projection.availability.usable === null || (expectedAccountingTotal !== undefined && projection.total !== expectedAccountingTotal)) return { ok: false, available: null };
+  const requiresExpiry = state.sawDatedInput || explicitRequiresExpiry;
+  const eligible = [...state.batchSources.filter(source => sourceEligible(source, today, requiresExpiry)),
+    ...state.adjustments.filter(source => sourceEligible(source, today, requiresExpiry))];
+  let need = magnitude;
+  const sources: LegacyIssueAllocation["sources"] = [];
+  for (const source of eligible) {
+    if (need === 0n) break;
+    const take = source.remaining < need ? source.remaining : need;
+    if (take > 0n) sources.push({ movementId: source.id, quantity: quantityText(take) });
+    need -= take;
+  }
+  return need === 0n
+    ? { ok: true, allocation: { version: 1, issuedOn: today, clinicZone, requiresExpiry, sources } }
+    : { ok: false, available: projection.availability.usable };
 }
 
 /** تصنيفات البنود — قائمة مفتوحة نصًّا لكن هذه هي المدخلات المتعارفة. */
