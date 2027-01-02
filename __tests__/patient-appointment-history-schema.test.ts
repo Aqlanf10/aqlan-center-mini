@@ -54,6 +54,7 @@ describe("patient appointment history index provenance", () => {
       "0175_staff_session_logout_revocations.sql",
       "0176_owner_user_trash_guard.sql",
       "0177_owner_full_backup_download_grant.sql",
+      "0178_legacy_inventory_expiry_issue_evidence.sql",
     ]);
   });
 

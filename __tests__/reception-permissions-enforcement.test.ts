@@ -28,6 +28,7 @@ vi.mock("@/lib/db", async () => {
     listInvoices: vi.fn(async () => []),
     listInventoryItems: vi.fn(async () => []),
     inventoryAlerts: vi.fn(async () => []),
+    inventoryStockOverview: vi.fn(async () => ({ items: [], alerts: { lowItems: [], expired: [], soon: [] } })),
     listAttendanceForRange: vi.fn(async () => []),
     getOpenShift: vi.fn(async () => null),
     readStoredSettings: vi.fn(async () => new Map()),

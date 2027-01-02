@@ -609,8 +609,8 @@ export function AppShell({ children, clinicTimeZone }: { children: React.ReactNo
               </span>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-bold text-navy-900">{session.displayName || session.username}</p>
-                <p className="text-[10px] font-semibold text-slate-600">
-                  {ROLE_LABEL[session.role as Role] ?? session.role}
+                <p data-testid="shell-account-role" className="text-[10px] font-semibold text-slate-600">
+                  {isVerifiedOwner ? "المالك" : (ROLE_LABEL[session.role as Role] ?? session.role)}
                 </p>
               </div>
               <a href="/account" aria-label="حسابي — تغيير كلمة المرور"

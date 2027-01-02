@@ -111,4 +111,48 @@ describe("inventory foundation: built HTTP and browser, synthetic database", () 
     expect(await counts()).toEqual(before);
     await writeFile(`${evidence}/verification-${width}.json`, JSON.stringify({ width, languages: ["ar", "en"], horizontalOverflow: false, noBrowserWrites: true, readCountsUnchanged: true, unavailableWithdrawsReport: true }, null, 2));
   });
+  it("P0 expiry: ordinary HTTP issue is refused on expired-only stock and browser cannot submit it", async () => {
+    const name = `${witness}-expiry-only`;
+    const created = await authedMutation("/api/inventory", h.sessions.admin, "POST", JSON.stringify({ name, category:"other", unit:"piece", minLevel:2 }));
+    expect(created.status).toBe(201);
+    const itemId = (await created.json()).id;
+    const receipt = await seededInventoryPurchase(itemId,h.sessions.admin,{kind:"in",qty:10,expiryDate:"2000-01-01"});
+    expect(receipt.status).toBe(201);
+    const before = await counts();
+    const out = await authedMutation(`/api/inventory/${itemId}/movements`, h.sessions.admin, "POST", JSON.stringify({ kind:"out",qty:1,createdAt:"2000-01-01T00:00:00Z",legacyIssueAllocation:{version:1,issuedOn:"2000-01-01",clinicZone:"Asia/Aden",requiresExpiry:false,sources:[{movementId:1,quantity:"1"}]} }));
+    expect(out.status).toBe(409);
+    expect(await counts()).toEqual(before);
+    const detail = await (await authedGet(`/api/inventory/${itemId}`,h.sessions.admin)).json();
+    expect(detail.item).toMatchObject({balance:10,status:"out",availability:{usable:0,expired:10}});
+    const context = await browser.newContext({viewport:{width:1280,height:900}});
+    const [cookieName,...parts] = h.sessions.admin.cookie.split("=");
+    await context.addCookies([{name:cookieName,value:parts.join("="),url:baseUrl}]);
+    try {
+      const page = await context.newPage();
+      await page.goto(`${baseUrl}/inventory`,{waitUntil:"domcontentloaded"});
+      const nameCell=page.getByRole("cell",{name,exact:true});
+      await nameCell.waitFor();
+      const usable=page.getByRole("row").filter({has:nameCell}).getByTestId(`inventory-usable-${itemId}`);
+      expect(await usable.innerText()).toContain("0");
+      expect(await usable.innerText()).toContain("منتهي الصلاحية: 10");
+      await nameCell.click();
+      const detailUsable=page.getByTestId("inventory-detail-usable");
+      await detailUsable.waitFor();
+      expect(await detailUsable.innerText()).toContain("الصالح للصرف: 0");
+      const button=page.getByRole("button",{name:"تأكيد وقيد الحركة",exact:true});
+      await button.waitFor();
+      const quantity=page.getByRole("spinbutton",{name:/الكمية/});
+      await quantity.fill("1");
+      expect(await quantity.inputValue()).toBe("1");
+      expect(await button.isDisabled()).toBe(true);
+      expect(await counts()).toEqual(before);
+    } finally { await context.close(); }
+    const fresh=await seededInventoryPurchase(itemId,h.sessions.admin,{kind:"in",qty:4,expiryDate:"2099-01-01"});
+    expect(fresh.status).toBe(201);
+    const mixed=await authedMutation(`/api/inventory/${itemId}/movements`,h.sessions.admin,"POST",JSON.stringify({kind:"out",qty:2}));
+    expect(mixed.status).toBe(201);
+    const after=await (await authedGet(`/api/inventory/${itemId}`,h.sessions.admin)).json();
+    expect(after.item).toMatchObject({balance:12,availability:{usable:2,expired:10}});
+  });
+
 });
