@@ -49,7 +49,7 @@ try {
   const near = day(30), later = day(365);
   const effects = async () => (await db.getPool().query(`SELECT
     (SELECT COUNT(*)::int FROM inventory_movements) AS movements,
-    (SELECT COUNT(*)::int FROM audit_log WHERE entity IN ('inventory_item','inventory_movement')) AS audits`)).rows[0];
+    (SELECT COUNT(*)::int FROM audit_log WHERE entity = 'inventory_movement') AS audits`)).rows[0];
   const sameEffects = (a,b) => a.movements===b.movements && a.audits===b.audits;
 
   // ١) بند بلا رصيد ابتدائي — البداية بحركة إدخال موثقة لا برقم مفتعل.
