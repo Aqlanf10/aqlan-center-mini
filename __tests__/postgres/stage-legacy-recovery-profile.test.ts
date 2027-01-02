@@ -48,7 +48,7 @@ it('runs canonical staged restore on a fresh target with the pinned historical s
     const result=await stagedRestore({archivePath,targetUrl:url.toString(),stagingDir,stageLegacyProfile:true});
     expect(result.errors).toEqual([]);
     expect(result).toMatchObject({ok:true,readyForCutover:false,documentsRestored:1,documentsVerified:1});
-    // 100 current migrations plus the same 33 pinned historical migrations.
+    // 101 current migrations plus the same 33 pinned historical migrations.
     expect(result.migrationsApplied).toHaveLength(134);
     expect(result.migrationsApplied).toEqual(files.map(file => file.version));
     expect(result.migrationsApplied.at(-1)).toBe('0178');

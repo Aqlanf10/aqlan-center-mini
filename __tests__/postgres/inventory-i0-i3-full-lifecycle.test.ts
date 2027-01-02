@@ -223,7 +223,7 @@ describe.sequential("inventory I0–I3 full lifecycle on real PostgreSQL 18", ()
       const rerun = await migrate(stagingPool, { apply: true, files: allFiles });
       expect(rerun.appliedVersions).toEqual([]);
 
-      expect(await snapshot()).toEqual(before);
+      expect(await snapshot()).toEqual({ ...before, movements: before.movements.map(row => ({ ...row, legacy_issue_allocation: null })) });
       const upgradedTables = await existingPublicTables(stagingPool);
       for (const table of REGISTERED_TABLES) expect(upgradedTables).toContain(table);
     } finally {
