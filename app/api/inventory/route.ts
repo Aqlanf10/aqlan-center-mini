@@ -2,15 +2,14 @@ import { NextResponse } from "next/server";
 import { JSON_BODY_LIMIT_BYTES } from "@/lib/security-limits";
 import { bodyErrorResponse, readJsonBody } from "@/lib/http-body";
 import {
-  createInventoryItem, inventoryAlerts, listInventoryItems,
+  createInventoryItem, inventoryStockOverview,
 } from "@/lib/db";
 import { itemCategoryLabel } from "@/lib/inventory";
-import { clinicDateString } from "@/lib/schedule";
 import { canManageInventory } from "@/lib/roles";
 import { requireSession } from "@/lib/session";
 import { hasLiveReceptionPermission, receptionPermissionDenied } from "@/lib/reception-permissions-server";
 import { hasLiveStaffRolePermission, staffRolePermissionDenied } from "@/lib/staff-role-permissions-server";
-import { CLINIC_ZONE_FALLBACK } from "@/lib/clinicZone";
+import { inventoryClinicDay } from "@/lib/inventory-domain/legacy-expiry-store";
 
 export const dynamic = "force-dynamic";
 
@@ -28,11 +27,8 @@ export async function GET() {
     return staffRolePermissionDenied(session.role, "canViewInventory");
   }
   try {
-    const [items, alerts] = await Promise.all([
-      listInventoryItems(),
-      inventoryAlerts(clinicDateString(new Date(), CLINIC_ZONE_FALLBACK)),
-    ]);
-    return NextResponse.json({ items, alerts });
+    const overview = await inventoryStockOverview(inventoryClinicDay());
+    return NextResponse.json(overview, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "تعذّر تحميل المخزون." }, { status: 500 });
   }
