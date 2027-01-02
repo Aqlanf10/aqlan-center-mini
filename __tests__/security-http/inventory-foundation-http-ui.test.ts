@@ -130,16 +130,20 @@ describe("inventory foundation: built HTTP and browser, synthetic database", () 
     try {
       const page = await context.newPage();
       await page.goto(`${baseUrl}/inventory`,{waitUntil:"domcontentloaded"});
-      await page.getByText(name,{exact:true}).waitFor();
-      const usable=page.getByTestId(`inventory-usable-${itemId}`);
+      const nameCell=page.getByRole("cell",{name,exact:true});
+      await nameCell.waitFor();
+      const usable=page.getByRole("row").filter({has:nameCell}).getByTestId(`inventory-usable-${itemId}`);
       expect(await usable.innerText()).toContain("0");
       expect(await usable.innerText()).toContain("منتهي الصلاحية: 10");
-      await page.getByText(name,{exact:true}).click();
+      await nameCell.click();
       const detailUsable=page.getByTestId("inventory-detail-usable");
       await detailUsable.waitFor();
       expect(await detailUsable.innerText()).toContain("الصالح للصرف: 0");
       const button=page.getByRole("button",{name:"تأكيد وقيد الحركة",exact:true});
       await button.waitFor();
+      const quantity=page.getByRole("spinbutton",{name:/الكمية/});
+      await quantity.fill("1");
+      expect(await quantity.inputValue()).toBe("1");
       expect(await button.isDisabled()).toBe(true);
       expect(await counts()).toEqual(before);
     } finally { await context.close(); }
